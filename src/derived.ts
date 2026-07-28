@@ -22,7 +22,7 @@ export interface Derived {
 /** Full model → schedule pipeline. Pure, so it can be memoised on the model. */
 export function computeDerived(model: BuildingModel): Derived {
   const massing = buildMassing(model);
-  const schedule = buildPanelSchedule(massing, model.panel);
+  const schedule = buildPanelSchedule(massing, model);
   const junctions = buildJunctions(model, massing, schedule);
   const details = buildDetailSchedule(junctions, model.panel);
   return { massing, schedule, junctions, details };

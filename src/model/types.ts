@@ -3,7 +3,8 @@
  *
  * Coordinate convention: plan coordinates are (x, z) with y up, matching three.js.
  *   +x = East, -z = North, +y = up.
- * All internal lengths are metres; display units are converted at the edge (see units.ts).
+ * All internal lengths are FEET (see units.ts); wall thickness is carried in
+ * inches because it is chosen from a fixed list of nominal thicknesses.
  */
 
 export interface Vec2 {
@@ -19,7 +20,7 @@ export interface ControlPoint extends Vec2 {
 export interface Level {
   id: string;
   name: string;
-  /** Floor-to-floor height in metres. */
+  /** Wall height in feet — 8, 9 or 10. */
   height: number;
 }
 
@@ -34,30 +35,53 @@ export interface Slab {
   type: SlabType;
 }
 
+/** Nominal wall thicknesses, in inches. */
+export const WALL_THICKNESSES = [8, 12, 16, 24] as const;
+export type WallThickness = (typeof WALL_THICKNESSES)[number];
+
+/** Available wall heights, in feet. */
+export const WALL_HEIGHTS = [8, 9, 10] as const;
+export type WallHeight = (typeof WALL_HEIGHTS)[number];
+
+export type OpeningType = 'window' | 'door';
+
+/**
+ * A hole in a wall run. `offset` and `sill` are measured from the wall's start
+ * corner and from the finished floor of its level.
+ */
+export interface Opening {
+  id: string;
+  edgeIndex: number;
+  levelIndex: number;
+  type: OpeningType;
+  /** Feet. */
+  width: number;
+  height: number;
+  sill: number;
+  offset: number;
+}
+
 export type EnvelopeSystem =
   | 'unitized-curtainwall'
   | 'rainscreen-stud'
   | 'precast-concrete'
   | 'mass-timber-panel';
 
-export type PanelStrategy = 'equal' | 'max-then-remainder';
+export type PanelStrategy = 'max-then-remainder' | 'equal';
 
 export type RoofEdgeCondition = 'parapet' | 'eave';
 
 export interface PanelConfig {
-  /** Maximum panel width in metres (shipping / crane limited). */
+  /** Maximum panel width in feet. Defaults to the 4 ft module. */
   maxWidth: number;
-  /** Maximum panel height in metres. A storey taller than this is split into rows. */
+  /** Maximum panel height in feet. A taller wall is split into stacked rows. */
   maxHeight: number;
   strategy: PanelStrategy;
   system: EnvelopeSystem;
-  /** Vision glazing band, measured from the level's finished floor, in metres. */
-  sillHeight: number;
-  headHeight: number;
-  /** Assumed self-weight of the envelope system, kg/m². Drives the lifting weight column. */
+  /** Assumed self-weight of the wall, lb/ft². Drives the lifting weight column. */
   unitWeight: number;
   roofEdge: RoofEdgeCondition;
-  /** Parapet upstand above the roof slab, in metres. Only used when roofEdge = 'parapet'. */
+  /** Parapet upstand above the roof slab, in feet. Only used when roofEdge = 'parapet'. */
   parapetHeight: number;
 }
 
@@ -65,6 +89,14 @@ export interface BuildingModel {
   footprint: ControlPoint[];
   levels: Level[];
   slabs: Slab[];
+  openings: Opening[];
+  /** Nominal wall thickness in inches. */
+  thickness: WallThickness;
+  /**
+   * Walls start solid. Panelising is an explicit step, so the schedule only
+   * exists once the user has asked for it.
+   */
+  panelized: boolean;
   panel: PanelConfig;
 }
 
@@ -74,6 +106,22 @@ export interface BuildingModel {
 
 export type Orientation = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
 
+/** An opening resolved onto a specific wall face, in that wall's local frame. */
+export interface WallOpening {
+  id: string;
+  type: OpeningType;
+  /** Distance along the wall from its start corner to the opening's near edge, in feet. */
+  offset: number;
+  width: number;
+  /** Elevation above grade of the opening's sill and head, in feet. */
+  sillElevation: number;
+  headElevation: number;
+  height: number;
+  area: number;
+  /** Problems with this opening's placement, reported rather than silently fixed. */
+  issues: string[];
+}
+
 export interface WallFace {
   id: string;
   kind: 'wall';
@@ -82,12 +130,19 @@ export interface WallFace {
   edgeIndex: number;
   start: Vec2;
   end: Vec2;
-  /** Elevation of the bottom / top of the face, in metres above grade. */
+  /** Elevation of the bottom / top of the face, in feet above grade. */
   base: number;
   top: number;
   length: number;
   height: number;
+  /** Gross area, before openings are taken out. */
   area: number;
+  openingArea: number;
+  /** Gross area less openings — the area that is actually built. */
+  netArea: number;
+  /** Wall thickness in feet. */
+  thickness: number;
+  openings: WallOpening[];
   /** Outward-pointing unit normal in plan. */
   normal: Vec2;
   /** Degrees clockwise from north (0–360). */
@@ -121,7 +176,9 @@ export interface Massing {
   perimeter: number;
   grossFloorArea: number;
   wallArea: number;
-  /** Warnings about the footprint (self-intersection, degenerate edges, …). */
+  openingArea: number;
+  netWallArea: number;
+  /** Warnings about the footprint or the openings. */
   issues: string[];
 }
 
@@ -129,11 +186,11 @@ export interface Massing {
 /* Panels                                                              */
 /* ------------------------------------------------------------------ */
 
-export type PanelFunction = 'vision' | 'spandrel' | 'mixed' | 'opaque';
+export type PanelFunction = 'solid' | 'window' | 'door' | 'mixed';
 
 export interface EnvelopePanel {
   id: string;
-  /** Type mark shared by all geometrically identical panels, e.g. "P-A". */
+  /** Type mark shared by all identical panels, e.g. "P-A". */
   mark: string;
   wallId: string;
   levelIndex: number;
@@ -146,13 +203,20 @@ export interface EnvelopePanel {
   width: number;
   height: number;
   area: number;
+  /** Distance from the wall's start corner to this panel's near edge. */
+  offset: number;
   /** Elevation of the panel sill above grade. */
   base: number;
-  visionArea: number;
-  spandrelArea: number;
-  /** Absolute elevations of the vision glazing band within this panel. */
-  visionBase: number;
-  visionTop: number;
+  /** True when this panel is the short make-up panel at the end of a run. */
+  isRemainder: boolean;
+  /** True when the make-up panel is too narrow to be worth fabricating. */
+  isSliver: boolean;
+  openingArea: number;
+  netArea: number;
+  /** Openings that fall wholly or partly within this panel. */
+  openings: WallOpening[];
+  /** True when an opening runs across one of this panel's vertical joints. */
+  splitsOpening: boolean;
   fn: PanelFunction;
   orientation: Orientation;
   azimuth: number;
@@ -169,23 +233,30 @@ export interface PanelType {
   fn: PanelFunction;
   count: number;
   area: number;
-  visionRatio: number;
+  netArea: number;
+  openingArea: number;
   weight: number;
+  isRemainder: boolean;
 }
 
 export interface PanelSchedule {
+  panelized: boolean;
   panels: EnvelopePanel[];
   types: PanelType[];
   totals: {
     count: number;
+    fullSize: number;
+    remainder: number;
     area: number;
-    visionArea: number;
-    spandrelArea: number;
+    openingArea: number;
+    netArea: number;
     weight: number;
     heaviest: number;
-    wwr: number;
+    splitOpenings: number;
+    slivers: number;
+    narrowest: number;
   };
-  byOrientation: { orientation: Orientation; count: number; area: number; visionArea: number }[];
+  byOrientation: { orientation: Orientation; count: number; area: number; openingArea: number }[];
 }
 
 /* ------------------------------------------------------------------ */
@@ -201,16 +272,20 @@ export type JunctionType =
   | 'wall-floor-intermediate'
   | 'wall-roof-parapet'
   | 'wall-roof-eave'
-  | 'roof-parapet-corner';
+  | 'roof-parapet-corner'
+  | 'opening-head'
+  | 'opening-jamb'
+  | 'window-sill'
+  | 'door-threshold';
 
-export type QuantityUnit = 'm' | 'ea';
+export type QuantityUnit = 'ft' | 'ea';
 
 export interface Junction {
   id: string;
   type: JunctionType;
-  /** Human-readable location, e.g. "Level 2 · grid E3". */
+  /** Human-readable location, e.g. "Level 2 · E3". */
   location: string;
-  /** Linear metres, or a count when unit is 'ea'. */
+  /** Linear feet, or a count when unit is 'ea'. */
   quantity: number;
   unit: QuantityUnit;
   /** Included angle in plan, for corner junctions. */

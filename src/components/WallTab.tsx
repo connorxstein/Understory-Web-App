@@ -1,12 +1,13 @@
 import { interiorAngle } from '../model/geometry';
-import { vertexLabel } from '../model/massing';
-import type { Vec2 } from '../model/types';
+import { edgeLabel, vertexLabel } from '../model/labels';
+import { WALL_HEIGHTS, WALL_THICKNESSES } from '../model/types';
+import type { Vec2, WallHeight, WallThickness } from '../model/types';
 import { formatArea, formatLength } from '../model/units';
 import { useDerived } from '../derived';
 import { useStore } from '../store';
 import { Field, NumberField, Section, Segmented, Stat } from './ui';
 
-export default function ModelTab() {
+export default function WallTab() {
   const model = useStore((s) => s.model);
   const unit = useStore((s) => s.unit);
   const selection = useStore((s) => s.selection);
@@ -14,17 +15,18 @@ export default function ModelTab() {
   const movePoint = useStore((s) => s.movePoint);
   const removePoint = useStore((s) => s.removePoint);
   const insertPointOnEdge = useStore((s) => s.insertPointOnEdge);
+  const setEdgeLength = useStore((s) => s.setEdgeLength);
+  const setThickness = useStore((s) => s.setThickness);
   const setLevelCount = useStore((s) => s.setLevelCount);
-  const setLevelHeight = useStore((s) => s.setLevelHeight);
   const setAllLevelHeights = useStore((s) => s.setAllLevelHeights);
   const setSlabType = useStore((s) => s.setSlabType);
   const { massing } = useDerived();
 
   const ring: Vec2[] = model.footprint.map((p) => ({ x: p.x, z: p.z }));
+  const groundWalls = massing.walls.filter((w) => w.levelIndex === 0);
+  const wallHeight = model.levels[0]?.height ?? 9;
   const selectedWall =
     selection?.kind === 'wall' ? massing.walls.find((w) => w.id === selection.id) : undefined;
-  const selectedSlab =
-    selection?.kind === 'slab' ? massing.slabs.find((s) => s.id === selection.id) : undefined;
 
   return (
     <div className="tab-body">
@@ -36,12 +38,89 @@ export default function ModelTab() {
         </div>
       )}
 
-      <Section title="Volume">
+      <Section title="Wall assembly">
+        <Field label="Thickness" hint="nominal">
+          <Segmented
+            value={String(model.thickness) as `${WallThickness}`}
+            onChange={(value) => setThickness(Number(value) as WallThickness)}
+            options={WALL_THICKNESSES.map((t) => ({
+              value: String(t) as `${WallThickness}`,
+              label: `${t}"`,
+            }))}
+          />
+        </Field>
+        <Field label="Wall height" hint="floor to top of wall">
+          <Segmented
+            value={String(wallHeight) as `${WallHeight}`}
+            onChange={(value) => setAllLevelHeights(Number(value))}
+            options={WALL_HEIGHTS.map((h) => ({
+              value: String(h) as `${WallHeight}`,
+              label: `${h}'`,
+            }))}
+          />
+        </Field>
+        {model.levels.length > 1 && (
+          <p className="hint">
+            All {model.levels.length} storeys are set to {formatLength(wallHeight, unit)}.
+          </p>
+        )}
+        <Field label="Storeys">
+          <NumberField value={model.levels.length} min={1} max={12} step={1} onChange={setLevelCount} />
+        </Field>
+      </Section>
+
+      <Section title="Wall runs">
+        <p className="hint">
+          Set each run to an exact length, or drag the corner handles in the viewport. Changing a
+          length slides that wall's far corner along its own direction.
+        </p>
+        <table className="grid-table">
+          <thead>
+            <tr>
+              <th>Wall</th>
+              <th>Length</th>
+              <th>Face</th>
+              <th>Gross</th>
+              <th>Openings</th>
+            </tr>
+          </thead>
+          <tbody>
+            {groundWalls.map((wall) => (
+              <tr
+                key={wall.id}
+                className={selection?.kind === 'wall' && selection.id === wall.id ? 'selected' : ''}
+                onClick={() => select({ kind: 'wall', id: wall.id })}
+              >
+                <td className="mono">{edgeLabel(wall.edgeIndex)}</td>
+                <td>
+                  <NumberField
+                    value={wall.length}
+                    min={1}
+                    step={1}
+                    onChange={(length) => setEdgeLength(wall.edgeIndex, length)}
+                  />
+                </td>
+                <td>{wall.orientation}</td>
+                <td>{formatArea(wall.area, unit)}</td>
+                <td>{wall.openings.length || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Section>
+
+      <Section title="Totals">
         <div className="stat-grid">
           <Stat label="Footprint" value={formatArea(massing.footprintArea, unit)} />
           <Stat label="Perimeter" value={formatLength(massing.perimeter, unit)} />
-          <Stat label="Height" value={formatLength(massing.totalHeight, unit)} sub={`${model.levels.length} storeys`} />
-          <Stat label="Gross floor area" value={formatArea(massing.grossFloorArea, unit)} />
+          <Stat
+            label="Height"
+            value={formatLength(massing.totalHeight, unit)}
+            sub={model.levels.length > 1 ? `${model.levels.length} storeys` : undefined}
+          />
+          <Stat label="Gross wall" value={formatArea(massing.wallArea, unit)} />
+          <Stat label="Openings" value={formatArea(massing.openingArea, unit)} sub={`${model.openings.length} total`} />
+          <Stat label="Net wall" value={formatArea(massing.netWallArea, unit)} sub="area to build" />
         </div>
       </Section>
 
@@ -49,7 +128,7 @@ export default function ModelTab() {
         title={`Control points (${model.footprint.length})`}
         actions={
           <button type="button" className="ghost" onClick={() => insertPointOnEdge(model.footprint.length - 1)}>
-            + Add on last edge
+            + Add on last run
           </button>
         }
       >
@@ -77,14 +156,14 @@ export default function ModelTab() {
                   <td>
                     <NumberField
                       value={point.x}
-                      step={0.5}
+                      step={1}
                       onChange={(x) => movePoint(point.id, x, point.z, { commit: true })}
                     />
                   </td>
                   <td>
                     <NumberField
                       value={point.z}
-                      step={0.5}
+                      step={1}
                       onChange={(z) => movePoint(point.id, point.x, z, { commit: true })}
                     />
                   </td>
@@ -110,58 +189,15 @@ export default function ModelTab() {
           </tbody>
         </table>
         <p className="hint">
-          Drag the orange handles in the viewport, or type exact coordinates here. Use the “Add point”
-          tool to insert a control point on an edge and make an L- or U-shaped volume.
+          Use the “Add point” tool to insert a control point on a run and make an L- or U-shaped
+          footprint.
         </p>
-      </Section>
-
-      <Section title="Levels">
-        <div className="field-row">
-          <Field label="Storeys">
-            <NumberField value={model.levels.length} min={1} max={60} step={1} onChange={setLevelCount} />
-          </Field>
-          <Field label="Set all floor-to-floor" hint="m">
-            <NumberField
-              value={model.levels[0]?.height ?? 3.6}
-              min={2}
-              max={12}
-              step={0.1}
-              onChange={setAllLevelHeights}
-            />
-          </Field>
-        </div>
-        <table className="grid-table">
-          <thead>
-            <tr>
-              <th>Level</th>
-              <th>Floor-to-floor</th>
-              <th>Elevation</th>
-            </tr>
-          </thead>
-          <tbody>
-            {model.levels.map((level, i) => (
-              <tr key={level.id}>
-                <td>{level.name}</td>
-                <td>
-                  <NumberField
-                    value={level.height}
-                    min={2}
-                    max={12}
-                    step={0.1}
-                    onChange={(h) => setLevelHeight(i, h)}
-                  />
-                </td>
-                <td className="muted">{formatLength(massing.elevations[i], unit)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
       </Section>
 
       <Section title="Horizontal slabs">
         <p className="hint">
-          Every horizontal surface is a slab. Designate each one as a floor or a roof — the designation
-          drives which junction details are scheduled at that elevation.
+          Every horizontal surface is a slab. Designate each one as a floor or a roof — the
+          designation drives which junction details are scheduled at that elevation.
         </p>
         <table className="grid-table">
           <thead>
@@ -203,33 +239,14 @@ export default function ModelTab() {
             <Stat label="Level" value={selectedWall.levelName} />
             <Stat label="Length" value={formatLength(selectedWall.length, unit)} />
             <Stat label="Height" value={formatLength(selectedWall.height, unit)} />
-            <Stat label="Area" value={formatArea(selectedWall.area, unit)} />
+            <Stat label="Gross area" value={formatArea(selectedWall.area, unit)} />
+            <Stat label="Net area" value={formatArea(selectedWall.netArea, unit)} />
             <Stat
               label="Orientation"
               value={selectedWall.orientation}
               sub={`${selectedWall.azimuth.toFixed(0)}° azimuth`}
             />
-            <Stat label="Classification" value="Vertical → wall" />
           </div>
-        </Section>
-      )}
-
-      {selectedSlab && (
-        <Section title={`Selected slab · ${selectedSlab.name}`}>
-          <div className="stat-grid">
-            <Stat label="Elevation" value={formatLength(selectedSlab.elevation, unit)} />
-            <Stat label="Area" value={formatArea(selectedSlab.area, unit)} />
-            <Stat label="Perimeter" value={formatLength(selectedSlab.perimeter, unit)} />
-            <Stat label="Designation" value={selectedSlab.type === 'roof' ? 'Roof' : 'Floor'} />
-          </div>
-          <Segmented
-            value={selectedSlab.type}
-            onChange={(type) => setSlabType(selectedSlab.slabIndex, type)}
-            options={[
-              { value: 'floor', label: 'Floor' },
-              { value: 'roof', label: 'Roof' },
-            ]}
-          />
         </Section>
       )}
     </div>

@@ -160,6 +160,25 @@ button.toggle.active {
   color: #ffd6c9;
 }
 
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #1a0d07;
+  font-weight: 600;
+}
+
+button.primary:hover:not(:disabled) {
+  background: #ff8261;
+  border-color: #ff8261;
+}
+
+button.primary.big {
+  width: 100%;
+  padding: 11px;
+  font-size: 14px;
+  letter-spacing: 0.04em;
+}
+
 button.ghost {
   background: transparent;
   border-color: transparent;
@@ -267,7 +286,7 @@ input[type='number'] {
 }
 
 .swatch.wall {
-  background: #8fa6bd;
+  background: #c3ccd4;
 }
 .swatch.floor {
   background: #b9c4cc;
@@ -275,8 +294,11 @@ input[type='number'] {
 .swatch.roof {
   background: #7fb08a;
 }
-.swatch.vision {
+.swatch.glass {
   background: #6fb7d8;
+}
+.swatch.door {
+  background: #8a6a4f;
 }
 .swatch.handle {
   background: #ff6b4a;
@@ -329,12 +351,61 @@ input[type='number'] {
   vector-effect: non-scaling-stroke;
 }
 
+.plan-wall {
+  fill: none;
+  stroke: #7f8d9a;
+  stroke-linejoin: miter;
+  stroke-linecap: butt;
+}
+
+.plan-wall-selected {
+  stroke: #ffb347;
+  stroke-linecap: butt;
+}
+
+.plan-opening {
+  cursor: pointer;
+}
+
+.plan-opening-gap {
+  stroke: #f4f6f8;
+  stroke-linecap: butt;
+}
+
+.plan-opening.selected .plan-opening-gap {
+  stroke: rgba(255, 209, 102, 0.55);
+}
+
+.plan-glazing {
+  stroke: #2f7ea6;
+  stroke-width: 2.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.plan-door-leaf {
+  stroke: #6b5136;
+  stroke-width: 2.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.plan-door-swing {
+  fill: none;
+  stroke: #6b5136;
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+
 .plan-panel {
-  stroke: #7d95ad;
+  stroke: #4a6b88;
   stroke-width: 6;
   stroke-linecap: butt;
-  opacity: 0.85;
+  opacity: 0.9;
   vector-effect: non-scaling-stroke;
+}
+
+.plan-panel.remainder {
+  stroke: #e8b04b;
 }
 
 .plan-dim {
@@ -634,12 +705,12 @@ input[type='number'] {
   color: var(--muted);
 }
 
-.chip.vision {
+.chip.window {
   background: rgba(111, 183, 216, 0.2);
   color: #a8dcf2;
 }
 
-.chip.spandrel {
+.chip.solid {
   background: rgba(147, 166, 184, 0.18);
   color: #c4d2de;
 }
@@ -649,9 +720,54 @@ input[type='number'] {
   color: #f0cd8b;
 }
 
-.chip.opaque {
-  background: rgba(127, 176, 138, 0.18);
-  color: #b6dcbe;
+.chip.door {
+  background: rgba(180, 138, 100, 0.22);
+  color: #dcbb96;
+}
+
+.tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  background: rgba(232, 176, 75, 0.2);
+  color: #f0cd8b;
+}
+
+.grid-table tbody tr.flagged {
+  background: rgba(232, 176, 75, 0.09);
+}
+
+.warn-note {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(232, 176, 75, 0.12);
+  border: 1px solid rgba(232, 176, 75, 0.4);
+  color: #f0cd8b;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.step-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.09);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.tabs button.active .step-number {
+  background: var(--accent);
+  color: #1a0d07;
 }
 
 .hint {

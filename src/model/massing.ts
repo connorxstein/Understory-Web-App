@@ -8,16 +8,12 @@ import {
   perimeter as ringPerimeter,
   selfIntersections,
 } from './geometry';
+import { edgeLabel, slabName } from './labels';
+import { openingAreaOf, resolveOpenings } from './openings';
+import { inToFt } from './units';
 import type { BuildingModel, Massing, SlabFace, Vec2, WallFace } from './types';
 
-export const edgeLabel = (i: number) => `E${i + 1}`;
-export const vertexLabel = (i: number) => `V${i + 1}`;
-
-export function slabName(index: number, total: number): string {
-  if (index === 0) return 'Grade slab';
-  if (index === total) return 'Top slab';
-  return `Slab @ L${index + 1}`;
-}
+export { edgeLabel, slabName, vertexLabel } from './labels';
 
 /** Cumulative elevation of each horizontal plane, bottom-up. */
 export function levelElevations(model: BuildingModel): number[] {
@@ -28,19 +24,23 @@ export function levelElevations(model: BuildingModel): number[] {
 
 /**
  * Explodes the massing volume into classified faces: every vertical face is a
- * wall, every horizontal face is a slab carrying the user's floor/roof
- * designation.
+ * solid wall carrying its openings, every horizontal face is a slab carrying the
+ * user's floor/roof designation.
  */
 export function buildMassing(model: BuildingModel): Massing {
   const ring: Vec2[] = model.footprint.map((p) => ({ x: p.x, z: p.z }));
   const elevations = levelElevations(model);
   const totalHeight = elevations[elevations.length - 1];
+  const thickness = inToFt(model.thickness);
   const issues: string[] = [];
 
   if (ring.length < 3) issues.push('A footprint needs at least three control points.');
   for (let i = 0; i < ring.length; i++) {
-    if (distance(ring[i], ring[(i + 1) % ring.length]) < 0.05) {
-      issues.push(`Edge ${edgeLabel(i)} is shorter than 50 mm — merge or move the control points.`);
+    const len = distance(ring[i], ring[(i + 1) % ring.length]);
+    if (len < 0.5) {
+      issues.push(`Wall ${edgeLabel(i)} is shorter than 6" — merge or move the control points.`);
+    } else if (len < thickness * 2) {
+      issues.push(`Wall ${edgeLabel(i)} is too short to turn a ${model.thickness}" corner.`);
     }
   }
   if (selfIntersections(ring).length > 0) {
@@ -58,6 +58,10 @@ export function buildMassing(model: BuildingModel): Massing {
         if (len < EPS) return;
         const normal = outwardNormal(start, end, ring);
         const azimuth = azimuthOf(normal);
+        const openings = resolveOpenings(model, edgeIndex, levelIndex, len, level.height, base);
+        const area = len * (top - base);
+        const openingArea = openingAreaOf(openings);
+        for (const opening of openings) issues.push(...opening.issues);
         walls.push({
           id: `W-L${levelIndex + 1}-${edgeLabel(edgeIndex)}`,
           kind: 'wall',
@@ -70,7 +74,11 @@ export function buildMassing(model: BuildingModel): Massing {
           top,
           length: len,
           height: top - base,
-          area: len * (top - base),
+          area,
+          openingArea,
+          netArea: area - openingArea,
+          thickness,
+          openings,
           normal,
           azimuth,
           orientation: orientationOf(azimuth),
@@ -95,6 +103,9 @@ export function buildMassing(model: BuildingModel): Massing {
     atGrade: slab.index === 0,
   }));
 
+  const wallArea = walls.reduce((sum, w) => sum + w.area, 0);
+  const openingArea = walls.reduce((sum, w) => sum + w.openingArea, 0);
+
   return {
     walls,
     slabs,
@@ -103,7 +114,9 @@ export function buildMassing(model: BuildingModel): Massing {
     footprintArea,
     perimeter,
     grossFloorArea: footprintArea * model.levels.length,
-    wallArea: walls.reduce((sum, w) => sum + w.area, 0),
-    issues,
+    wallArea,
+    openingArea,
+    netWallArea: wallArea - openingArea,
+    issues: [...new Set(issues)],
   };
 }

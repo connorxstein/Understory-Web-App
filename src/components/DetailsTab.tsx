@@ -28,12 +28,12 @@ export default function DetailsTab() {
             />
           </Field>
           {model.panel.roofEdge === 'parapet' && (
-            <Field label="Parapet height" hint="m">
+            <Field label="Parapet height" hint="ft">
               <NumberField
                 value={model.panel.parapetHeight}
                 min={0}
-                max={4}
-                step={0.05}
+                max={12}
+                step={0.25}
                 onChange={(parapetHeight) => setPanelConfig({ parapetHeight })}
               />
             </Field>
@@ -66,7 +66,7 @@ export default function DetailsTab() {
                 <td className="wrap">{detail.title}</td>
                 <td>{detail.occurrences}</td>
                 <td>
-                  {detail.unit === 'm'
+                  {detail.unit === 'ft'
                     ? formatLength(detail.quantity, unit, 1)
                     : `${detail.quantity} ea`}
                 </td>
@@ -88,11 +88,11 @@ export default function DetailsTab() {
               </div>
               <div className="qty">
                 <strong>
-                  {detail.unit === 'm'
+                  {detail.unit === 'ft'
                     ? formatLength(detail.quantity, unit, 1)
                     : `${detail.quantity}`}
                 </strong>
-                <span>{detail.unit === 'm' ? 'total run' : 'locations'}</span>
+                <span>{detail.unit === 'ft' ? 'total run' : 'locations'}</span>
               </div>
             </header>
 

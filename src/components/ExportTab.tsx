@@ -2,16 +2,18 @@ import { useRef, useState } from 'react';
 import {
   detailScheduleCsv,
   download,
+  openingScheduleCsv,
   panelScheduleCsv,
   panelTypesCsv,
   summaryCsv,
 } from '../model/exporters';
-import type { BuildingModel } from '../model/types';
+import { WALL_THICKNESSES } from '../model/types';
+import type { BuildingModel, Opening, WallThickness } from '../model/types';
 import { useDerived } from '../derived';
-import { DEFAULT_PANEL_CONFIG, useStore } from '../store';
+import { DEFAULT_PANEL_CONFIG, DEFAULT_THICKNESS, useStore } from '../store';
 import { Section } from './ui';
 
-const FILE_VERSION = 1;
+const FILE_VERSION = 2;
 
 /** Minimal shape check so a stray JSON file cannot corrupt the editor state. */
 function parseModel(raw: string): BuildingModel {
@@ -23,18 +25,38 @@ function parseModel(raw: string): BuildingModel {
   if (!Array.isArray(model.levels) || model.levels.length < 1) {
     throw new Error('File has no levels.');
   }
+
+  const levels = model.levels.map((l, i) => ({
+    id: l.id ?? `lvl-import-${i}`,
+    name: l.name ?? `Level ${i + 1}`,
+    height: Math.min(10, Math.max(8, Number(l.height) || 9)),
+  }));
+
+  const openings: Opening[] = (Array.isArray(model.openings) ? model.openings : [])
+    .filter((o) => Number.isFinite(o?.edgeIndex) && o.edgeIndex < model.footprint.length)
+    .map((o, i) => ({
+      id: o.id ?? `op-import-${i}`,
+      edgeIndex: Math.max(0, Math.trunc(o.edgeIndex)),
+      levelIndex: Math.min(levels.length - 1, Math.max(0, Math.trunc(o.levelIndex ?? 0))),
+      type: o.type === 'door' ? 'door' : 'window',
+      width: Math.max(0.5, Number(o.width) || 3),
+      height: Math.max(0.5, Number(o.height) || 4),
+      sill: o.type === 'door' ? 0 : Math.max(0, Number(o.sill) || 0),
+      offset: Math.max(0, Number(o.offset) || 0),
+    }));
+
+  const thickness = (WALL_THICKNESSES as readonly number[]).includes(Number(model.thickness))
+    ? (Number(model.thickness) as WallThickness)
+    : DEFAULT_THICKNESS;
+
   return {
     footprint: model.footprint.map((p, i) => ({
       id: p.id ?? `pt-import-${i}`,
       x: Number(p.x) || 0,
       z: Number(p.z) || 0,
     })),
-    levels: model.levels.map((l, i) => ({
-      id: l.id ?? `lvl-import-${i}`,
-      name: l.name ?? `Level ${i + 1}`,
-      height: Number(l.height) || 3.6,
-    })),
-    slabs: Array.from({ length: model.levels.length + 1 }, (_, i) => {
+    levels,
+    slabs: Array.from({ length: levels.length + 1 }, (_, i) => {
       const existing = model.slabs?.find((s) => s.index === i);
       return {
         id: existing?.id ?? `slab-import-${i}`,
@@ -42,6 +64,9 @@ function parseModel(raw: string): BuildingModel {
         type: existing?.type === 'roof' ? ('roof' as const) : ('floor' as const),
       };
     }),
+    openings,
+    thickness,
+    panelized: model.panelized === true,
     panel: { ...DEFAULT_PANEL_CONFIG, ...(model.panel ?? {}) },
   };
 }
@@ -60,21 +85,34 @@ export default function ExportTab() {
     <div className="tab-body">
       <Section title="Schedules">
         <p className="hint">
-          CSV columns carry the current display unit ({unit === 'metric' ? 'metres' : 'feet'}). Switch
-          units in the toolbar before exporting if the downstream tool expects the other.
+          CSV columns carry the current display unit ({unit === 'imperial' ? 'feet' : 'metres'}).
+          Switch units in the toolbar before exporting if the downstream tool expects the other.
         </p>
         <div className="button-stack">
           <button
             type="button"
+            disabled={!schedule.panelized}
+            title={schedule.panelized ? undefined : 'Panelize the walls first'}
             onClick={() => download(`panel-schedule-${stamp}.csv`, panelScheduleCsv(schedule, unit))}
           >
             Panel schedule ({schedule.totals.count} panels)
           </button>
           <button
             type="button"
+            disabled={!schedule.panelized}
+            title={schedule.panelized ? undefined : 'Panelize the walls first'}
             onClick={() => download(`panel-types-${stamp}.csv`, panelTypesCsv(schedule, unit))}
           >
             Panel type list ({schedule.types.length} types)
+          </button>
+          <button
+            type="button"
+            disabled={model.openings.length === 0}
+            onClick={() =>
+              download(`opening-schedule-${stamp}.csv`, openingScheduleCsv(model, massing, unit))
+            }
+          >
+            Opening schedule ({model.openings.length} openings)
           </button>
           <button
             type="button"
@@ -97,16 +135,16 @@ export default function ExportTab() {
             type="button"
             onClick={() =>
               download(
-                `massing-${stamp}.json`,
+                `wall-model-${stamp}.json`,
                 JSON.stringify({ version: FILE_VERSION, model }, null, 2),
                 'application/json',
               )
             }
           >
-            Save massing as JSON
+            Save model as JSON
           </button>
           <button type="button" onClick={() => fileInput.current?.click()}>
-            Open massing JSON…
+            Open model JSON…
           </button>
           <input
             ref={fileInput}

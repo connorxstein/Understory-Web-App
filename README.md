@@ -1,111 +1,122 @@
 # Understory
 
-Turn a simple building massing model into an envelope panel schedule and a set of
-recommended assembly details.
+Model a solid exterior wall, cut openings into it, then panelise it — and get back a
+schedule of envelope panels plus the recommended assembly details for every junction the
+model creates.
 
-Draw a volume, drag its corners, tell it which horizontal slabs are floors and which are
-roofs — and the app derives the walls, panelises them, and schedules the junction details
-(wall-to-wall, wall-to-floor, wall-to-roof) with quantities.
-
-## The idea
+## The workflow
 
 ```
-footprint + storey heights
-        │
-        ├─► massing        every vertical face is a wall, every horizontal face is a slab
-        │                  the user designates each slab as a floor or a roof
-        │
-        ├─► panels         each wall is divided by max panel width/height into panels,
-        │                  identical panels are grouped under a type mark
-        │
-        ├─► junctions      every place two envelope surfaces meet is enumerated:
-        │                  corners, panel joints, slab edges, base of wall, roof edge
-        │
-        └─► details        each junction resolves to a recommended assembly detail with
-                           control-layer continuity, components, notes and quantities
+1. Wall       thickness 8" / 12" / 16" / 24", height 8' / 9' / 10',
+              and the length of each wall run
+                    │
+2. Openings   windows and doors with editable width, height, sill and position
+                    │
+3. Panelize   one button: every run is broken into as many 4 ft panels as fit,
+              and the leftover length becomes one shorter make-up panel
+                    │
+4. Details    each junction the model creates resolves to a recommended assembly
 ```
+
+Nothing is panelised until you ask for it. Up to that point the envelope is a solid wall,
+which is what the schedule and the details describe.
 
 ## What it does
 
-**Massing editor**
-- Footprint with draggable control points, in a 3D viewport or an orthographic plan editor.
-- Add a control point on any edge to make an L-, U- or any other orthogonal or angled shape;
-  remove points you don't need.
-- Grid snapping (off / 0.1 / 0.5 / 1.0 m), typed coordinates, undo/redo, metric or imperial.
-- Storey count and per-level floor-to-floor heights.
-- Presets: bar, L-shape, U-shape, tower.
-- Warns about degenerate edges and self-intersecting footprints.
+**1 · Wall**
+- Nominal thickness of 8, 12, 16 or 24 inches, carried through to the 3D solid and the plan.
+- Wall height of 8, 9 or 10 feet.
+- Set each wall run to an exact length, or drag its corner handles in the 3D view or the
+  orthographic plan editor.
+- Insert a control point on any run to make an L-, U- or any other shape; remove points you
+  don't need. Presets for rectangle, L and U.
+- Multi-storey if you want it, with each horizontal slab designated **floor** or **roof**.
+- Warns about runs too short to turn a corner, and about self-intersecting footprints.
 
-**Classification**
-- Vertical faces become walls, tagged with level, edge, length, height, area, azimuth and
-  compass orientation.
-- Horizontal faces become slabs. Each one is designated **floor** or **roof**; the lowest
-  slab is always treated as bearing on grade. The designation drives which details get
-  scheduled at that elevation.
+**2 · Openings**
+- Add windows and doors to any run; each has an editable width, height, sill height and
+  position along the wall.
+- The window/door flag drives the geometry (a door sits on the floor) and the details
+  (a window gets a sill, a door gets a threshold).
+- Openings are cut through the solid wall in 3D, with the real reveal depth, and drawn in
+  plan as a gap in the wall with glazing or a door swing.
+- Flags openings that run past the end of a wall, are taller than the wall, overlap each
+  other, or leave less than 6" of wall between them.
+- Openings stay attached to their wall when runs are split or merged.
 
-**Panel schedule**
-- Max panel width and height, with an *equal panels* or *max + remainder* division strategy.
-- Vision glazing band (sill/head above finished floor) splits every panel into vision and
-  spandrel area, and classifies it as vision / spandrel / mixed / opaque.
-- Panel type marks (P-A, P-B, …) grouping geometrically identical panels, with counts.
-- Totals: envelope area, WWR, weight from the system's unit weight, heaviest crane pick.
-- Breakdown by orientation, filterable instance schedule.
+**3 · Panelize**
+- Divides every run into as many full-module (4 ft by default) panels as fit, leaving the
+  remainder as one shorter make-up panel at the end of the run.
+- Walls taller than the maximum panel height are split into stacked rows.
+- Each panel carries its share of any opening: gross area, opening area, net area, and
+  whether it is solid, or carries a window, a door, or both.
+- Panel type marks (P-A, P-B, …) group identical panels, with counts and weights.
+- Flags the two things that make a panel layout unbuildable: openings that run across a
+  panel joint, and make-up panels too narrow to fabricate.
 
-**Assembly details**
-- Nine junction conditions, each with a recommended detail: outside/inside vertical corner,
-  vertical panel joint, horizontal stack joint, base of wall at grade, intermediate slab
-  edge, parapet, eave, and parapet corner.
+**4 · Details**
+- Thirteen junction conditions, each with a recommended assembly: outside and inside
+  vertical corners, vertical and horizontal panel joints, base of wall at grade,
+  intermediate slab edge, parapet, eave, parapet corner, and the opening head, jamb, window
+  sill and door threshold.
 - Each detail states how the **water, air, vapour, thermal and structural** layers carry
-  through the junction, plus key components, coordination notes and the failure modes to
+  through the junction, plus key components, coordination notes, and the failure modes to
   watch for.
-- Recommendations adapt to the selected envelope system: unitised curtain wall, rainscreen
-  over stud backup, architectural precast, or prefabricated mass timber panel.
-- Quantities are taken off the model — linear metres of each condition, and where it occurs.
+- Recommendations adapt to the selected envelope system: rainscreen over stud backup,
+  unitised curtain wall, architectural precast, or prefabricated mass timber.
+- Quantities come off the model — linear feet of each condition, and where it occurs.
 
 **Export**
-- CSV: panel schedule, panel type list, assembly detail schedule, project summary.
-- JSON: save and reload the massing model.
+- CSV: panel schedule, panel type list, opening schedule, assembly detail schedule, project
+  summary.
+- JSON: save and reload the model.
 
 ## Running it
 
 ```bash
 npm install
 npm run dev        # http://localhost:5173
-npm test           # geometry, panelisation and detail-engine tests
+npm test           # geometry, openings, panelising, details and editing tests
 npm run typecheck
 npm run build
 ```
 
-## Coordinate and unit conventions
+## Conventions
 
-Plan coordinates are `(x, z)` with `y` up, matching three.js. `+x` is east and `-z` is
-north, so azimuths are measured clockwise from `-z`. All internal lengths are metres;
-imperial display converts at the edge, and CSV headers carry the unit that was active at
-export time.
+The internal base unit is the **foot**, because every dimension in the tool is imperial;
+wall thickness is carried in inches since it is chosen from a fixed list. Metric is a
+display conversion — the toolbar toggles it, and CSV headers carry whichever unit was
+active at export.
+
+Plan coordinates are `(x, z)` with `y` up, matching three.js: `+x` is east, `-z` is north,
+so azimuths read clockwise from `-z`. The footprint is the **outside face** of the wall.
+Openings are measured from a run's start corner, meaning its lower-numbered control point.
 
 ## Layout
 
 ```
 src/model/       pure domain logic, no React
   geometry.ts    polygon maths: area, winding, outward normals, corner angles, intersections
-  massing.ts     footprint + levels → classified wall and slab faces
-  panels.ts      wall faces → panels, type marks and totals
-  junctions.ts   massing + panels → enumerated junction conditions with quantities
+  openings.ts    places openings on a wall run and validates them
+  massing.ts     footprint + levels + openings → classified wall and slab faces
+  panels.ts      wall runs → panels, type marks, opening take-off, totals
+  junctions.ts   massing + openings + panels → junction conditions with quantities
   details.ts     the detail catalogue and the junction → recommendation rules
   exporters.ts   CSV writers
-  units.ts       metric / imperial formatting, including feet-and-inches
-src/components/  3D viewport, plan editor, inspector tabs
+  units.ts       feet/inches and metric formatting
+src/components/  3D viewport, plan editor, and the four workflow steps
 src/store.ts     model state, editing operations, history
 src/derived.ts   model → massing → panels → junctions → details pipeline
 ```
 
 ## Scope and limits
 
-The massing is a single extruded prism: one footprint, uniform across all storeys. Setbacks,
-podiums, holes/courtyards, sloped roofs and openings placed individually are not modelled —
-the vision band is a continuous horizontal band rather than discrete windows. Panel weights
-come from an assumed unit weight, not a real system.
+The volume is a single extruded prism: one footprint, uniform across storeys. Setbacks,
+courtyards, sloped roofs and curved walls are not modelled. Panelising divides each run
+independently, so a panel joint can land in the middle of an opening — the tool reports
+this rather than moving the joints for you. Panel weights come from an assumed unit weight
+per square foot, not from a real assembly build-up.
 
-The recommended details are generic best practice meant to start a design conversation. They
-are not project-specific detailing and are no substitute for structural design, a building
-and energy code review, or the judgement of the responsible professionals.
+The recommended details are generic best practice meant to start a design conversation.
+They are not project-specific detailing, and are no substitute for structural design, a
+building and energy code review, or the judgement of the responsible professionals.

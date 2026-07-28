@@ -1,74 +1,68 @@
 import { create } from 'zustand';
-import { closestPointOnSegment, lerp, snap } from './model/geometry';
+import { closestPointOnSegment, distance, lerp, normalize, snap, sub } from './model/geometry';
+import { OPENING_DEFAULTS } from './model/openings';
 import type {
   BuildingModel,
   ControlPoint,
   Level,
+  Opening,
+  OpeningType,
   PanelConfig,
   Slab,
   SlabType,
   Vec2,
+  WallHeight,
+  WallThickness,
 } from './model/types';
 import type { UnitSystem } from './model/units';
 
 let idCounter = 0;
 const uid = (prefix: string) => `${prefix}${(idCounter += 1)}`;
 
-export type PresetName = 'rectangle' | 'l-shape' | 'u-shape' | 'tower';
+export type PresetName = 'rectangle' | 'l-shape' | 'u-shape';
 
+/** Footprints are in feet, measured to the outside face of the wall. */
 const PRESET_FOOTPRINTS: Record<PresetName, Vec2[]> = {
   rectangle: [
-    { x: -12, z: -7 },
-    { x: 12, z: -7 },
-    { x: 12, z: 7 },
-    { x: -12, z: 7 },
+    { x: -20, z: -12 },
+    { x: 20, z: -12 },
+    { x: 20, z: 12 },
+    { x: -20, z: 12 },
   ],
   'l-shape': [
-    { x: -14, z: -8 },
-    { x: 4, z: -8 },
-    { x: 4, z: 0 },
-    { x: 14, z: 0 },
-    { x: 14, z: 10 },
-    { x: -14, z: 10 },
+    { x: -24, z: -16 },
+    { x: 8, z: -16 },
+    { x: 8, z: 0 },
+    { x: 24, z: 0 },
+    { x: 24, z: 20 },
+    { x: -24, z: 20 },
   ],
   'u-shape': [
-    { x: -15, z: -9 },
-    { x: -5, z: -9 },
-    { x: -5, z: 4 },
-    { x: 5, z: 4 },
-    { x: 5, z: -9 },
-    { x: 15, z: -9 },
-    { x: 15, z: 11 },
-    { x: -15, z: 11 },
+    { x: -28, z: -16 },
+    { x: -12, z: -16 },
+    { x: -12, z: 8 },
+    { x: 12, z: 8 },
+    { x: 12, z: -16 },
+    { x: 28, z: -16 },
+    { x: 28, z: 20 },
+    { x: -28, z: 20 },
   ],
-  tower: [
-    { x: -9, z: -9 },
-    { x: 9, z: -9 },
-    { x: 9, z: 9 },
-    { x: -9, z: 9 },
-  ],
-};
-
-const PRESET_LEVELS: Record<PresetName, number> = {
-  rectangle: 3,
-  'l-shape': 4,
-  'u-shape': 2,
-  tower: 8,
 };
 
 export const DEFAULT_PANEL_CONFIG: PanelConfig = {
-  maxWidth: 3,
-  maxHeight: 4,
-  strategy: 'equal',
-  system: 'unitized-curtainwall',
-  sillHeight: 0.9,
-  headHeight: 2.7,
-  unitWeight: 55,
+  maxWidth: 4,
+  maxHeight: 10,
+  strategy: 'max-then-remainder',
+  system: 'rainscreen-stud',
+  unitWeight: 45,
   roofEdge: 'parapet',
-  parapetHeight: 1.05,
+  parapetHeight: 3,
 };
 
-export const makeLevels = (count: number, height = 3.6): Level[] =>
+export const DEFAULT_WALL_HEIGHT: WallHeight = 9;
+export const DEFAULT_THICKNESS: WallThickness = 12;
+
+export const makeLevels = (count: number, height = DEFAULT_WALL_HEIGHT): Level[] =>
   Array.from({ length: count }, (_, i) => ({
     id: uid('lvl'),
     name: `Level ${i + 1}`,
@@ -83,11 +77,13 @@ export const makeSlabs = (levelCount: number): Slab[] =>
   }));
 
 export function presetModel(name: PresetName): BuildingModel {
-  const levelCount = PRESET_LEVELS[name];
   return {
     footprint: PRESET_FOOTPRINTS[name].map((p) => ({ ...p, id: uid('pt') })),
-    levels: makeLevels(levelCount),
-    slabs: makeSlabs(levelCount),
+    levels: makeLevels(1),
+    slabs: makeSlabs(1),
+    openings: [],
+    thickness: DEFAULT_THICKNESS,
+    panelized: false,
     panel: { ...DEFAULT_PANEL_CONFIG },
   };
 }
@@ -96,6 +92,7 @@ export type Selection =
   | { kind: 'wall'; id: string }
   | { kind: 'slab'; id: string }
   | { kind: 'point'; id: string }
+  | { kind: 'opening'; id: string }
   | null;
 
 export type ViewMode = '3d' | 'plan';
@@ -126,34 +123,53 @@ interface AppState {
   toggleShowDimensions: () => void;
 
   movePoint: (id: string, x: number, z: number, options?: { commit?: boolean }) => void;
+  setEdgeLength: (edgeIndex: number, length: number) => void;
   insertPointOnEdge: (edgeIndex: number, at?: Vec2) => void;
   removePoint: (id: string) => void;
   loadPreset: (name: PresetName) => void;
 
+  setThickness: (thickness: WallThickness) => void;
   setLevelCount: (count: number) => void;
   setLevelHeight: (index: number, height: number) => void;
   setAllLevelHeights: (height: number) => void;
   setSlabType: (index: number, type: SlabType) => void;
+
+  addOpening: (edgeIndex: number, type: OpeningType, levelIndex?: number) => void;
+  updateOpening: (id: string, patch: Partial<Opening>) => void;
+  removeOpening: (id: string) => void;
+
+  panelize: () => void;
+  unpanelize: () => void;
   setPanelConfig: (patch: Partial<PanelConfig>) => void;
   loadModel: (model: BuildingModel) => void;
 }
 
 const clone = (model: BuildingModel): BuildingModel => ({
+  ...model,
   footprint: model.footprint.map((p) => ({ ...p })),
   levels: model.levels.map((l) => ({ ...l })),
   slabs: model.slabs.map((s) => ({ ...s })),
+  openings: model.openings.map((o) => ({ ...o })),
   panel: { ...model.panel },
 });
 
 const HISTORY_LIMIT = 60;
 
+const edgeAt = (footprint: ControlPoint[], i: number) => ({
+  start: footprint[i % footprint.length],
+  end: footprint[(i + 1) % footprint.length],
+});
+
+/** Where along its wall an opening ends, used when edges are split or merged. */
+const openingEnd = (opening: Opening) => opening.offset + opening.width;
+
 export const useStore = create<AppState>((set, get) => ({
-  model: presetModel('l-shape'),
-  unit: 'metric',
+  model: presetModel('rectangle'),
+  unit: 'imperial',
   view: '3d',
   tool: 'select',
   selection: null,
-  snapStep: 0.5,
+  snapStep: 1,
   showPanels: true,
   showDimensions: true,
   past: [],
@@ -208,13 +224,36 @@ export const useStore = create<AppState>((set, get) => ({
     }));
   },
 
+  /** Stretches a wall run to an exact length by sliding its end point. */
+  setEdgeLength: (edgeIndex, length) => {
+    get().pushHistory();
+    set((state) => {
+      const footprint = state.model.footprint;
+      if (footprint.length < 3) return state;
+      const { start, end } = edgeAt(footprint, edgeIndex);
+      const direction = normalize(sub(end, start));
+      if (direction.x === 0 && direction.z === 0) return state;
+      const target = Math.max(1, length);
+      const moved = { x: start.x + direction.x * target, z: start.z + direction.z * target };
+      return {
+        model: {
+          ...state.model,
+          footprint: footprint.map((p) =>
+            p.id === end.id ? { ...p, x: moved.x, z: moved.z } : p,
+          ),
+        },
+      };
+    });
+  },
+
   insertPointOnEdge: (edgeIndex, at) => {
     get().pushHistory();
     set((state) => {
       const ring = state.model.footprint;
       if (ring.length < 2) return state;
-      const a = ring[edgeIndex % ring.length];
-      const b = ring[(edgeIndex + 1) % ring.length];
+      const index = edgeIndex % ring.length;
+      const a = ring[index];
+      const b = ring[(index + 1) % ring.length];
       const raw = at ? closestPointOnSegment(at, a, b).point : lerp(a, b, 0.5);
       const step = state.snapStep;
       const point: ControlPoint = {
@@ -223,18 +262,55 @@ export const useStore = create<AppState>((set, get) => ({
         z: snap(raw.z, step),
       };
       const footprint = [...ring];
-      footprint.splice(edgeIndex + 1, 0, point);
-      return { model: { ...state.model, footprint }, selection: { kind: 'point', id: point.id } };
+      footprint.splice(index + 1, 0, point);
+
+      // The split edge becomes two walls; openings move to whichever side they
+      // fall on, and everything downstream shifts up by one.
+      const splitAt = distance(a, point);
+      const openings = state.model.openings.map((opening) => {
+        if (opening.edgeIndex > index) return { ...opening, edgeIndex: opening.edgeIndex + 1 };
+        if (opening.edgeIndex < index) return opening;
+        return openingEnd(opening) <= splitAt
+          ? opening
+          : { ...opening, edgeIndex: index + 1, offset: Math.max(0, opening.offset - splitAt) };
+      });
+
+      return {
+        model: { ...state.model, footprint, openings },
+        selection: { kind: 'point', id: point.id },
+      };
     });
   },
 
   removePoint: (id) => {
     if (get().model.footprint.length <= 3) return;
     get().pushHistory();
-    set((state) => ({
-      model: { ...state.model, footprint: state.model.footprint.filter((p) => p.id !== id) },
-      selection: null,
-    }));
+    set((state) => {
+      const ring = state.model.footprint;
+      const index = ring.findIndex((p) => p.id === id);
+      if (index < 0) return state;
+      const previousEdge = (index - 1 + ring.length) % ring.length;
+      const runBefore = distance(ring[previousEdge], ring[index]);
+      // Edges (index-1) and (index) merge into one run. Removing the first point
+      // merges across the wrap, so the survivor is the new last edge.
+      const mergedEdge = index === 0 ? ring.length - 2 : previousEdge;
+
+      const openings = state.model.openings
+        .map((opening) => {
+          if (opening.edgeIndex === index) {
+            return { ...opening, edgeIndex: mergedEdge, offset: opening.offset + runBefore };
+          }
+          if (opening.edgeIndex > index) return { ...opening, edgeIndex: opening.edgeIndex - 1 };
+          return opening;
+        })
+        // A wrap-around merge can leave an opening pointing past the last edge.
+        .filter((opening) => opening.edgeIndex < ring.length - 1);
+
+      return {
+        model: { ...state.model, footprint: ring.filter((p) => p.id !== id), openings },
+        selection: null,
+      };
+    });
   },
 
   loadPreset: (name) => {
@@ -242,16 +318,24 @@ export const useStore = create<AppState>((set, get) => ({
     set((state) => {
       const next = presetModel(name);
       next.panel = { ...state.model.panel };
+      next.thickness = state.model.thickness;
+      next.levels = state.model.levels.map((l) => ({ ...l }));
+      next.slabs = state.model.slabs.map((s) => ({ ...s }));
       return { model: next, selection: null };
     });
+  },
+
+  setThickness: (thickness) => {
+    get().pushHistory();
+    set((state) => ({ model: { ...state.model, thickness } }));
   },
 
   setLevelCount: (count) => {
     get().pushHistory();
     set((state) => {
-      const target = Math.max(1, Math.min(60, Math.round(count)));
+      const target = Math.max(1, Math.min(12, Math.round(count)));
       const current = state.model.levels;
-      const height = current[current.length - 1]?.height ?? 3.6;
+      const height = current[current.length - 1]?.height ?? DEFAULT_WALL_HEIGHT;
       const levels =
         target <= current.length
           ? current.slice(0, target)
@@ -279,7 +363,14 @@ export const useStore = create<AppState>((set, get) => ({
         };
       });
 
-      return { model: { ...state.model, levels, slabs } };
+      return {
+        model: {
+          ...state.model,
+          levels,
+          slabs,
+          openings: state.model.openings.filter((o) => o.levelIndex < target),
+        },
+      };
     });
   },
 
@@ -289,7 +380,7 @@ export const useStore = create<AppState>((set, get) => ({
       model: {
         ...state.model,
         levels: state.model.levels.map((l, i) =>
-          i === index ? { ...l, height: Math.max(2, Math.min(12, height)) } : l,
+          i === index ? { ...l, height: Math.max(8, Math.min(10, height)) } : l,
         ),
       },
     }));
@@ -302,7 +393,7 @@ export const useStore = create<AppState>((set, get) => ({
         ...state.model,
         levels: state.model.levels.map((l) => ({
           ...l,
-          height: Math.max(2, Math.min(12, height)),
+          height: Math.max(8, Math.min(10, height)),
         })),
       },
     }));
@@ -316,6 +407,69 @@ export const useStore = create<AppState>((set, get) => ({
         slabs: state.model.slabs.map((s) => (s.index === index ? { ...s, type } : s)),
       },
     }));
+  },
+
+  addOpening: (edgeIndex, type, levelIndex = 0) => {
+    get().pushHistory();
+    set((state) => {
+      const defaults = OPENING_DEFAULTS[type];
+      const { start, end } = edgeAt(state.model.footprint, edgeIndex);
+      const wallLength = distance(start, end);
+      const onWall = state.model.openings.filter(
+        (o) => o.edgeIndex === edgeIndex && o.levelIndex === levelIndex,
+      );
+      // Drop the new opening after the last one on this wall, or centre it.
+      const lastEnd = onWall.reduce((max, o) => Math.max(max, openingEnd(o)), 0);
+      const offset =
+        onWall.length === 0
+          ? Math.max(0, (wallLength - defaults.width) / 2)
+          : Math.min(lastEnd + 2, Math.max(0, wallLength - defaults.width));
+      const opening: Opening = {
+        id: uid('op'),
+        edgeIndex,
+        levelIndex,
+        type,
+        ...defaults,
+        offset,
+      };
+      return {
+        model: { ...state.model, openings: [...state.model.openings, opening] },
+        selection: { kind: 'opening', id: opening.id },
+      };
+    });
+  },
+
+  updateOpening: (id, patch) => {
+    get().pushHistory();
+    set((state) => ({
+      model: {
+        ...state.model,
+        openings: state.model.openings.map((opening) => {
+          if (opening.id !== id) return opening;
+          const next = { ...opening, ...patch };
+          // A door always starts at the floor.
+          return next.type === 'door' ? { ...next, sill: 0 } : next;
+        }),
+      },
+    }));
+  },
+
+  removeOpening: (id) => {
+    get().pushHistory();
+    set((state) => ({
+      model: { ...state.model, openings: state.model.openings.filter((o) => o.id !== id) },
+      selection: null,
+    }));
+  },
+
+  panelize: () => {
+    get().pushHistory();
+    set((state) => ({ model: { ...state.model, panelized: true } }));
+  },
+
+  unpanelize: () => {
+    get().pushHistory();
+    set((state) => ({ model: { ...state.model, panelized: false } }));
   },
 
   setPanelConfig: (patch) => {

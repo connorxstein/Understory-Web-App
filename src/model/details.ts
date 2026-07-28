@@ -1,3 +1,4 @@
+import { feetInches } from './units';
 import type {
   DetailRecommendation,
   EnvelopeSystem,
@@ -41,6 +42,10 @@ export const JUNCTION_LABELS: Record<JunctionType, string> = {
   'wall-roof-parapet': 'Wall to roof — parapet',
   'wall-roof-eave': 'Wall to roof — eave / low edge',
   'roof-parapet-corner': 'Roof — parapet corner',
+  'opening-head': 'Opening — head',
+  'opening-jamb': 'Opening — jamb',
+  'window-sill': 'Window — sill',
+  'door-threshold': 'Door — threshold',
 };
 
 /**
@@ -55,7 +60,7 @@ export const DETAIL_CATALOG: Record<JunctionType, DetailTemplate> = {
     condition: 'Two wall planes meeting at a convex (external) corner, full building height.',
     layers: {
       water: 'Carry the drainage plane continuously around the corner; lap the corner piece over the adjacent wall membrane in shingle fashion.',
-      air: 'Wrap the air barrier around the corner without a splice at the change of plane — locate any lap at least 150 mm onto the flat.',
+      air: 'Wrap the air barrier around the corner without a splice at the change of plane — locate any lap at least 6\" onto the flat.',
       vapour: 'Maintain the vapour control layer on the warm side through the corner; avoid a cold interior return.',
       thermal: 'Return continuous exterior insulation around the corner; two-dimensional heat loss is highest here.',
       structure: 'Provide a corner support that lets both wall planes move independently in-plane.',
@@ -134,7 +139,7 @@ export const DETAIL_CATALOG: Record<JunctionType, DetailTemplate> = {
       'Insulation infill or joint filler',
     ],
     notes: [
-      'Nominal joint width is typically 15–20 mm for panelised systems; confirm against the panel length and the design temperature swing.',
+      'Nominal joint width is typically 5/8\" to 3/4\" for panelised systems; confirm against the panel length and the design temperature swing.',
       'Weep every joint at each horizontal — a drained joint that cannot discharge is a reservoir.',
     ],
     risks: [
@@ -150,7 +155,7 @@ export const DETAIL_CATALOG: Record<JunctionType, DetailTemplate> = {
         notes: ['With an open joint the sheathing membrane is the water barrier — specify a UV-stable product.'],
       },
       'precast-concrete': {
-        notes: ['Design the joint for erection tolerance of ±20 mm; a 10 mm nominal joint will not close on site.'],
+        notes: ['Design the joint for erection tolerance of ±3/4\"; a 3/8\" nominal joint will not close on site.'],
       },
     },
   },
@@ -170,7 +175,7 @@ export const DETAIL_CATALOG: Record<JunctionType, DetailTemplate> = {
       'Through-panel flashing with end dams and an upstand leg',
       'Setting shims / bearing pads',
       'Interior air seal lapped to the vertical joints',
-      'Weeps at 600 mm centres and at every vertical joint',
+      'Weeps at 24\" centres and at every vertical joint',
     ],
     notes: [
       'Every horizontal joint is a drainage collection point — it must weep to the exterior, not into the cavity below.',
@@ -184,11 +189,11 @@ export const DETAIL_CATALOG: Record<JunctionType, DetailTemplate> = {
     title: 'Base of wall at grade',
     condition: 'Envelope meeting the lowest slab, with the below-grade waterproofing transition.',
     layers: {
-      water: 'Lap the wall water barrier over the below-grade waterproofing, minimum 200 mm above finished grade; flash and weep the base.',
+      water: 'Lap the wall water barrier over the below-grade waterproofing, minimum 8\" above finished grade; flash and weep the base.',
       air: 'Tie the wall air barrier to the slab with a transition membrane bonded to a primed concrete surface.',
       vapour: 'Continue the under-slab vapour retarder up and onto the wall to close the loop.',
       thermal: 'Return the exterior insulation below grade past the frost line, or provide a thermal break at the slab edge.',
-      structure: 'Anchor into sound concrete at least 100 mm from the slab edge; allow for slab construction tolerance.',
+      structure: 'Anchor into sound concrete at least 4\" from the slab edge; allow for slab construction tolerance.',
     },
     components: [
       'Through-wall base flashing with end dams and weeps',
@@ -211,7 +216,7 @@ export const DETAIL_CATALOG: Record<JunctionType, DetailTemplate> = {
       },
       'mass-timber-panel': {
         components: ['Capillary break and sacrificial sill under the bottom plate'],
-        risks: ['Timber at the base is at risk of decay — keep it a minimum of 200 mm clear of grade and detail for drying.'],
+        risks: ['Timber at the base is at risk of decay — keep it a minimum of 8\" clear of grade and detail for drying.'],
       },
     },
   },
@@ -271,7 +276,7 @@ export const DETAIL_CATALOG: Record<JunctionType, DetailTemplate> = {
     },
     components: [
       'Sloped metal coping with continuous cleat and concealed splice plates',
-      'Membrane base flashing turned up minimum 200 mm above the finished roof',
+      'Membrane base flashing turned up minimum 8\" above the finished roof',
       'Cant strip / transition at the roof-to-parapet angle',
       'Parapet insulation on the inner face, top and outer face',
       'Air barrier transition membrane from roof deck to wall',
@@ -336,12 +341,131 @@ export const DETAIL_CATALOG: Record<JunctionType, DetailTemplate> = {
     components: [
       'Preformed / factory-mitred coping corner',
       'Preformed membrane corner boot',
-      'Expansion joints in the coping within 1–2 m of the corner',
+      'Expansion joints in the coping within 3–6 ft of the corner',
     ],
     notes: [
       'Take the coping expansion joint away from the corner itself so the mitre is not asked to move.',
     ],
     risks: ['Highest wind uplift on the entire roof occurs at the parapet corners.'],
+  },
+
+  'opening-head': {
+    code: 'D-401',
+    title: 'Opening head',
+    condition: 'Top of a window or door opening, where the wall is carried over the hole.',
+    layers: {
+      water: 'Head flashing with end dams and a drip, lapped under the wall water barrier above and over the frame flange below.',
+      air: 'Continuous air seal between the frame and the rough opening, tied into the wall air barrier with a transition membrane.',
+      vapour: 'Interior air/vapour seal at the frame perimeter; do not rely on the interior trim to close the gap.',
+      thermal: 'Insulate the shim space with low-expansion foam or mineral wool; carry exterior insulation over the head to break the lintel.',
+      structure: 'Lintel or header sized for the tributary load, with the specified bearing at each end.',
+    },
+    components: [
+      'Head flashing with end dams and a sloped, drip-edged leg',
+      'Lintel / header with full bearing each end',
+      'Transition membrane from the wall barrier onto the frame flange',
+      'Low-expansion foam or mineral wool in the shim space',
+      'Backer rod and sealant at the exterior joint',
+    ],
+    notes: [
+      'Leave a deflection gap above the frame — typically 3/8" to 1/2" — so the header does not load the unit.',
+      'Shingle-lap the sequence: sill pan first, then jambs, then head, each lapping over the one below.',
+    ],
+    risks: [
+      'Head flashing without end dams simply delivers water into the jambs.',
+      'An uninsulated lintel is a straight thermal bridge across the full width of every opening.',
+    ],
+    bySystem: {
+      'mass-timber-panel': {
+        notes: ['Openings are usually CNC-cut in the panel — confirm the header is designed for the cut, not added after.'],
+      },
+      'precast-concrete': {
+        notes: ['Cast the opening head with a drip groove; a surface-applied drip will not survive handling.'],
+      },
+    },
+  },
+
+  'opening-jamb': {
+    code: 'D-402',
+    title: 'Opening jamb',
+    condition: 'Vertical side of a window or door opening, both sides of every opening.',
+    layers: {
+      water: 'Wrap the water barrier into the reveal and onto the frame; jamb membrane laps over the sill pan and under the head flashing.',
+      air: 'Air seal the frame-to-rough-opening gap continuously up both jambs, connecting the head and sill seals into one loop.',
+      vapour: 'Keep the interior seal continuous around the full perimeter — the corners are where it is usually missed.',
+      thermal: 'Insulate the jamb shim space; where the wall is thick, consider a splayed reveal to keep daylight.',
+      structure: 'Anchor the frame through the shims into the jamb studs or the panel edge, not through the flange alone.',
+    },
+    components: [
+      'Self-adhered jamb flashing lapped over the sill pan',
+      'Frame anchors at the spacing given by the manufacturer',
+      'Shims at every anchor, with insulation between',
+      'Interior air seal and exterior sealant joint',
+    ],
+    notes: [
+      'The jamb is where the head, sill and wall barriers all have to meet — detail the two bottom corners explicitly.',
+      'A thick wall makes a deep reveal; confirm the reveal depth against the daylight and egress requirements for the room.',
+    ],
+    risks: ['Anchoring through the nailing flange alone will not hold a door against wind and use.'],
+  },
+
+  'window-sill': {
+    code: 'D-403',
+    title: 'Window sill',
+    condition: 'Bottom of a window opening — the collection point for anything the wall above sheds.',
+    layers: {
+      water: 'Sloped sill pan with a back dam and end dams, draining to the exterior; the pan is the last line of defence, so it goes in first.',
+      air: 'Air seal behind the back dam, not in front of it, so any water that gets in can still drain out.',
+      vapour: 'Interior vapour seal at the frame; keep it clear of the drainage path.',
+      thermal: 'Insulate under the sill; a cold sill is the first place condensation shows up in winter.',
+      structure: 'Continuous bearing under the frame at the shim points; do not let the unit span the pan.',
+    },
+    components: [
+      'Preformed or membrane sill pan with back dam and end dams',
+      'Sloped sub-sill or bevelled shim, minimum 1:12 to the exterior',
+      'Setting blocks / shims at the quarter points',
+      'Exterior sill trim or metal sill with a drip',
+    ],
+    notes: [
+      'Do not seal the exterior face of the sill continuously — leave the drainage path open at the bottom.',
+      'Slope any projecting sill trim away from the wall and return the ends into the jambs.',
+    ],
+    risks: [
+      'The single most common leak location in a wall with openings.',
+      'A flat or back-sloped sill pan holds water at the frame joint indefinitely.',
+    ],
+  },
+
+  'door-threshold': {
+    code: 'D-404',
+    title: 'Door threshold',
+    condition: 'Bottom of a door opening, where the envelope meets the floor and has to stay walkable.',
+    layers: {
+      water: 'Pan flashing under the full threshold with upturned back and end dams, discharging over the floor waterproofing.',
+      air: 'Compression weatherstrip plus a sealed threshold-to-pan joint; the sweep alone is not an air seal.',
+      vapour: 'Continue the floor vapour retarder to the threshold and seal it to the pan.',
+      thermal: 'Thermally broken threshold; insulate the slab edge below it so the floor inside stays warm.',
+      structure: 'Solid, level bearing across the full threshold width — no unsupported span at the pan.',
+    },
+    components: [
+      'Sub-sill pan flashing with end dams and a back dam',
+      'Thermally broken, adjustable threshold',
+      'Compression weatherstripping and an adjustable door sweep',
+      'Drainage mat or sloped hard surface falling away from the door',
+    ],
+    notes: [
+      'Keep the accessible threshold height to 1/2" maximum with a bevelled rise; a taller upstand is easier to waterproof but is not accessible.',
+      'Give the door an overhang or a recess if the exposure is anything other than sheltered.',
+    ],
+    risks: [
+      'Thresholds sit at the bottom of the wall drainage path and take the splash-back as well.',
+      'Trip hazard and water entry pull in opposite directions here — resolve it deliberately, not on site.',
+    ],
+    bySystem: {
+      'mass-timber-panel': {
+        risks: ['Protect the timber under the threshold with a full-width membrane; this is a decay-prone spot.'],
+      },
+    },
   },
 };
 
@@ -386,7 +510,7 @@ export function buildDetailSchedule(
       layers: merged.layers,
       components: merged.components,
       notes: template.code === 'C-301' && config.parapetHeight > 0
-        ? [...merged.notes, `Parapet upstand modelled at ${config.parapetHeight.toFixed(2)} m above the roof slab.`]
+        ? [...merged.notes, `Parapet upstand modelled at ${feetInches(config.parapetHeight)} above the roof slab.`]
         : merged.notes,
       risks: merged.risks,
       quantity: group.reduce((sum, j) => sum + j.quantity, 0),

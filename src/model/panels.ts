@@ -1,5 +1,6 @@
 import { lerp } from './geometry';
 import type {
+  BuildingModel,
   EnvelopePanel,
   Massing,
   Orientation,
@@ -8,54 +9,78 @@ import type {
   PanelSchedule,
   PanelType,
   WallFace,
+  WallOpening,
 } from './types';
-
-const GLAZED_SYSTEMS = new Set(['unitized-curtainwall']);
 
 const pad = (n: number, width = 2) => String(n).padStart(width, '0');
 
-/** Splits a run into panel widths according to the chosen strategy. */
+/** A make-up panel narrower than this is not worth fabricating, in feet. */
+export const MIN_PANEL_WIDTH = 1;
+
+/**
+ * Splits a wall run into panel widths.
+ *
+ * 'max-then-remainder' is the panelising rule: fit as many full-width panels as
+ * possible and leave the leftover as one shorter make-up panel.
+ */
 export function divideRun(total: number, max: number, strategy: PanelConfig['strategy']): number[] {
-  const limit = Math.max(0.1, max);
+  const limit = Math.max(0.5, max);
   if (total <= limit + 1e-9) return [total];
-  const count = Math.ceil(total / limit - 1e-9);
-  if (strategy === 'equal') return Array.from({ length: count }, () => total / count);
-  const full = Math.floor(total / limit - 1e-9);
+  if (strategy === 'equal') {
+    const count = Math.ceil(total / limit - 1e-9);
+    return Array.from({ length: count }, () => total / count);
+  }
+  const full = Math.floor(total / limit + 1e-9);
   const remainder = total - full * limit;
   const widths = Array.from({ length: full }, () => limit);
   if (remainder > 1e-6) widths.push(remainder);
   return widths;
 }
 
-function classify(visionArea: number, area: number, config: PanelConfig): PanelFunction {
-  const ratio = area > 0 ? visionArea / area : 0;
-  if (ratio < 0.02) return GLAZED_SYSTEMS.has(config.system) ? 'spandrel' : 'opaque';
-  if (ratio > 0.98) return 'vision';
-  return 'mixed';
+function classify(openings: WallOpening[]): PanelFunction {
+  if (openings.length === 0) return 'solid';
+  const hasWindow = openings.some((o) => o.type === 'window');
+  const hasDoor = openings.some((o) => o.type === 'door');
+  if (hasWindow && hasDoor) return 'mixed';
+  return hasDoor ? 'door' : 'window';
 }
 
 function panelsForWall(wall: WallFace, config: PanelConfig): EnvelopePanel[] {
   const widths = divideRun(wall.length, config.maxWidth, config.strategy);
   const heights = divideRun(wall.height, config.maxHeight, 'equal');
-  const bandBase = wall.base + Math.max(0, config.sillHeight);
-  const bandTop = wall.base + Math.max(config.sillHeight, config.headHeight);
+  const fullWidth = Math.min(config.maxWidth, wall.length);
 
   const panels: EnvelopePanel[] = [];
   let rowBase = wall.base;
 
   heights.forEach((height, rowIdx) => {
     const rowTop = rowBase + height;
-    const visionLow = Math.max(bandBase, rowBase);
-    const visionHigh = Math.min(bandTop, rowTop);
-    const visionHeight = Math.max(0, visionHigh - visionLow);
     let run = 0;
 
     widths.forEach((width, colIdx) => {
-      const t0 = run / wall.length;
-      const t1 = (run + width) / wall.length;
-      run += width;
+      const left = run;
+      const right = run + width;
+      run = right;
+
+      // Openings clipped to this panel's slice of the wall.
+      const overlapping: WallOpening[] = [];
+      let openingArea = 0;
+      let splitsOpening = false;
+      for (const opening of wall.openings) {
+        const overlapWidth =
+          Math.min(right, opening.offset + opening.width) - Math.max(left, opening.offset);
+        const overlapHeight =
+          Math.min(rowTop, opening.headElevation) - Math.max(rowBase, opening.sillElevation);
+        if (overlapWidth <= 1e-6 || overlapHeight <= 1e-6) continue;
+        overlapping.push(opening);
+        openingArea += overlapWidth * overlapHeight;
+        if (opening.offset < left - 1e-6 || opening.offset + opening.width > right + 1e-6) {
+          splitsOpening = true;
+        }
+      }
+
       const area = width * height;
-      const visionArea = width * visionHeight;
+      const netArea = area - openingArea;
       panels.push({
         id: `P-L${pad(wall.levelIndex + 1)}-E${pad(wall.edgeIndex + 1)}-C${pad(colIdx + 1)}-R${pad(rowIdx + 1)}`,
         mark: '',
@@ -68,17 +93,20 @@ function panelsForWall(wall: WallFace, config: PanelConfig): EnvelopePanel[] {
         width,
         height,
         area,
+        offset: left,
         base: rowBase,
-        visionArea,
-        spandrelArea: area - visionArea,
-        visionBase: visionHeight > 0 ? visionLow : rowBase,
-        visionTop: visionHeight > 0 ? visionHigh : rowBase,
-        fn: classify(visionArea, area, config),
+        isRemainder: width < fullWidth - 1e-6,
+        isSliver: width < Math.min(MIN_PANEL_WIDTH, fullWidth) - 1e-6,
+        openingArea,
+        netArea,
+        openings: overlapping,
+        splitsOpening,
+        fn: classify(overlapping),
         orientation: wall.orientation,
         azimuth: wall.azimuth,
-        weight: area * config.unitWeight,
-        start: lerp(wall.start, wall.end, t0),
-        end: lerp(wall.start, wall.end, t1),
+        weight: netArea * config.unitWeight,
+        start: lerp(wall.start, wall.end, left / wall.length),
+        end: lerp(wall.start, wall.end, right / wall.length),
       });
     });
 
@@ -98,12 +126,30 @@ const markLabel = (index: number): string => {
   return `P-${out}`;
 };
 
-/** Panels within 5 mm of each other are the same manufactured type. */
+/** Panels matching to 1/8" with the same openings are the same manufactured type. */
 const typeKey = (p: EnvelopePanel) =>
-  `${p.width.toFixed(3)}|${p.height.toFixed(3)}|${p.fn}`;
+  `${p.width.toFixed(3)}|${p.height.toFixed(3)}|${p.fn}|${p.openingArea.toFixed(2)}`;
 
-export function buildPanelSchedule(massing: Massing, config: PanelConfig): PanelSchedule {
-  const panels = massing.walls.flatMap((wall) => panelsForWall(wall, config));
+const EMPTY_TOTALS = {
+  count: 0,
+  fullSize: 0,
+  remainder: 0,
+  area: 0,
+  openingArea: 0,
+  netArea: 0,
+  weight: 0,
+  heaviest: 0,
+  splitOpenings: 0,
+  slivers: 0,
+  narrowest: 0,
+};
+
+export function buildPanelSchedule(massing: Massing, model: BuildingModel): PanelSchedule {
+  if (!model.panelized) {
+    return { panelized: false, panels: [], types: [], totals: { ...EMPTY_TOTALS }, byOrientation: [] };
+  }
+
+  const panels = massing.walls.flatMap((wall) => panelsForWall(wall, model.panel));
 
   const groups = new Map<string, EnvelopePanel[]>();
   for (const panel of panels) {
@@ -128,34 +174,41 @@ export function buildPanelSchedule(massing: Massing, config: PanelConfig): Panel
       fn: sample.fn,
       count: group.length,
       area: sample.area,
-      visionRatio: sample.area > 0 ? sample.visionArea / sample.area : 0,
+      netArea: sample.netArea,
+      openingArea: sample.openingArea,
       weight: sample.weight,
+      isRemainder: sample.isRemainder,
     };
   });
 
-  const area = panels.reduce((s, p) => s + p.area, 0);
-  const visionArea = panels.reduce((s, p) => s + p.visionArea, 0);
-
-  const orientations = new Map<Orientation, { count: number; area: number; visionArea: number }>();
+  const orientations = new Map<Orientation, { count: number; area: number; openingArea: number }>();
   for (const panel of panels) {
-    const entry = orientations.get(panel.orientation) ?? { count: 0, area: 0, visionArea: 0 };
+    const entry = orientations.get(panel.orientation) ?? { count: 0, area: 0, openingArea: 0 };
     entry.count += 1;
     entry.area += panel.area;
-    entry.visionArea += panel.visionArea;
+    entry.openingArea += panel.openingArea;
     orientations.set(panel.orientation, entry);
   }
 
+  const area = panels.reduce((s, p) => s + p.area, 0);
+  const openingArea = panels.reduce((s, p) => s + p.openingArea, 0);
+
   return {
+    panelized: true,
     panels,
     types,
     totals: {
       count: panels.length,
+      fullSize: panels.filter((p) => !p.isRemainder).length,
+      remainder: panels.filter((p) => p.isRemainder).length,
       area,
-      visionArea,
-      spandrelArea: area - visionArea,
+      openingArea,
+      netArea: area - openingArea,
       weight: panels.reduce((s, p) => s + p.weight, 0),
       heaviest: panels.reduce((m, p) => Math.max(m, p.weight), 0),
-      wwr: area > 0 ? visionArea / area : 0,
+      splitOpenings: panels.filter((p) => p.splitsOpening).length,
+      slivers: panels.filter((p) => p.isSliver).length,
+      narrowest: panels.reduce((m, p) => Math.min(m, p.width), Infinity),
     },
     byOrientation: [...orientations.entries()]
       .map(([orientation, v]) => ({ orientation, ...v }))

@@ -1,13 +1,13 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { bounds, lerp, normalFromAzimuth, outwardNormal } from '../model/geometry';
-import type { ControlPoint, Vec2 } from '../model/types';
-import { formatLength } from '../model/units';
+import { bounds, lerp, normalize, normalFromAzimuth, outwardNormal, sub } from '../model/geometry';
+import type { ControlPoint, Vec2, WallFace } from '../model/types';
+import { formatArea, formatLength } from '../model/units';
 import { useDerived } from '../derived';
 import { useStore } from '../store';
 
 /**
- * Orthographic plan editor. Screen y maps to world z, so north (-z) is up.
- * The SVG viewBox is expressed directly in metres.
+ * Orthographic plan editor. Screen y maps to world z, so north (-z) is up, and
+ * the SVG viewBox is expressed directly in feet.
  */
 export default function PlanEditor() {
   const model = useStore((s) => s.model);
@@ -28,10 +28,10 @@ export default function PlanEditor() {
 
   const ring: ControlPoint[] = model.footprint;
   const view = useMemo(() => {
-    const b = bounds(ring.length ? ring : [{ x: -10, z: -10 }, { x: 10, z: 10 }]);
-    const width = Math.max(b.maxX - b.minX, 4);
-    const height = Math.max(b.maxZ - b.minZ, 4);
-    const margin = Math.max(width, height) * 0.22 + 2;
+    const b = bounds(ring.length ? ring : [{ x: -20, z: -20 }, { x: 20, z: 20 }]);
+    const width = Math.max(b.maxX - b.minX, 10);
+    const height = Math.max(b.maxZ - b.minZ, 10);
+    const margin = Math.max(width, height) * 0.22 + 6;
     return {
       x: b.minX - margin,
       y: b.minZ - margin,
@@ -43,6 +43,7 @@ export default function PlanEditor() {
 
   const r = view.span / 90;
   const font = view.span / 45;
+  const thickness = model.thickness / 12;
 
   const toWorld = useCallback((clientX: number, clientY: number): Vec2 | null => {
     const svg = svgRef.current;
@@ -64,34 +65,69 @@ export default function PlanEditor() {
 
   const endDrag = () => setDragId(null);
 
+  /** Ground-floor walls, used to place openings and panel runs in plan. */
+  const groundWalls = useMemo(
+    () => massing.walls.filter((w) => w.levelIndex === 0),
+    [massing.walls],
+  );
+
+  const openingMarks = useMemo(() => {
+    const marks: {
+      id: string;
+      type: 'window' | 'door';
+      a: Vec2;
+      b: Vec2;
+      inward: Vec2;
+      along: Vec2;
+    }[] = [];
+    for (const wall of groundWalls) {
+      const along = normalize(sub(wall.end, wall.start));
+      const inward = { x: -wall.normal.x, z: -wall.normal.z };
+      for (const opening of wall.openings) {
+        marks.push({
+          id: opening.id,
+          type: opening.type,
+          a: {
+            x: wall.start.x + along.x * opening.offset,
+            z: wall.start.z + along.z * opening.offset,
+          },
+          b: {
+            x: wall.start.x + along.x * (opening.offset + opening.width),
+            z: wall.start.z + along.z * (opening.offset + opening.width),
+          },
+          inward,
+          along,
+        });
+      }
+    }
+    return marks;
+  }, [groundWalls]);
+
   /**
-   * Ground-floor panel runs, drawn just outside the footprint with a gap at each
-   * joint so the panel module is legible in plan.
+   * Panel runs drawn just outside the footprint with a gap at each joint, so the
+   * 4 ft module is legible in plan.
    */
   const panelRuns = useMemo(() => {
-    if (!showPanels) return [];
-    const offset = view.span * 0.012;
-    const gap = Math.min(0.12, view.span * 0.002);
+    if (!showPanels || !schedule.panelized) return [];
+    const offset = thickness + view.span * 0.012;
+    const gap = Math.min(0.35, view.span * 0.002);
     return schedule.panels
       .filter((p) => p.levelIndex === 0 && p.row === 1)
       .map((p) => {
         const n = normalFromAzimuth(p.azimuth);
-        const dx = p.end.x - p.start.x;
-        const dz = p.end.z - p.start.z;
-        const len = Math.hypot(dx, dz) || 1;
-        const ux = (dx / len) * gap;
-        const uz = (dz / len) * gap;
+        const d = normalize(sub(p.end, p.start));
         return {
           id: p.id,
-          x1: p.start.x + n.x * offset + ux,
-          y1: p.start.z + n.z * offset + uz,
-          x2: p.end.x + n.x * offset - ux,
-          y2: p.end.z + n.z * offset - uz,
+          remainder: p.isRemainder,
+          x1: p.start.x + n.x * offset + d.x * gap,
+          y1: p.start.z + n.z * offset + d.z * gap,
+          x2: p.end.x + n.x * offset - d.x * gap,
+          y2: p.end.z + n.z * offset - d.z * gap,
         };
       });
-  }, [schedule.panels, showPanels, view.span]);
+  }, [schedule.panels, schedule.panelized, showPanels, thickness, view.span]);
 
-  const gridStep = view.span > 120 ? 20 : view.span > 60 ? 10 : 5;
+  const gridStep = view.span > 260 ? 40 : view.span > 130 ? 20 : 10;
   const gridLines: number[] = [];
   for (let g = Math.ceil(view.x / gridStep) * gridStep; g < view.x + view.w; g += gridStep) {
     gridLines.push(g);
@@ -102,6 +138,8 @@ export default function PlanEditor() {
   }
 
   const path = ring.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.z}`).join(' ') + ' Z';
+  const selectedWall: WallFace | undefined =
+    selection?.kind === 'wall' ? groundWalls.find((w) => w.id === selection.id) : undefined;
 
   return (
     <div className="plan-wrap">
@@ -127,8 +165,77 @@ export default function PlanEditor() {
 
         {ring.length >= 3 && <path className="plan-fill" d={path} />}
 
+        {/* The wall itself, drawn as a stroke of the real thickness so corners mitre. */}
+        {ring.length >= 3 && <path className="plan-wall" d={path} strokeWidth={thickness} />}
+
+        {selectedWall && (
+          <line
+            className="plan-wall-selected"
+            strokeWidth={thickness}
+            x1={selectedWall.start.x}
+            y1={selectedWall.start.z}
+            x2={selectedWall.end.x}
+            y2={selectedWall.end.z}
+          />
+        )}
+
+        {/* Openings: knock a gap in the wall, then draw the glazing or door leaf. */}
+        {openingMarks.map((mark) => {
+          const selected = selection?.kind === 'opening' && selection.id === mark.id;
+          const width = Math.hypot(mark.b.x - mark.a.x, mark.b.z - mark.a.z);
+          return (
+            <g
+              key={mark.id}
+              className={`plan-opening ${mark.type}${selected ? ' selected' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                select({ kind: 'opening', id: mark.id });
+              }}
+            >
+              <line
+                className="plan-opening-gap"
+                strokeWidth={thickness}
+                x1={mark.a.x}
+                y1={mark.a.z}
+                x2={mark.b.x}
+                y2={mark.b.z}
+              />
+              {mark.type === 'window' ? (
+                <line
+                  className="plan-glazing"
+                  x1={mark.a.x}
+                  y1={mark.a.z}
+                  x2={mark.b.x}
+                  y2={mark.b.z}
+                />
+              ) : (
+                <>
+                  <line
+                    className="plan-door-leaf"
+                    x1={mark.a.x}
+                    y1={mark.a.z}
+                    x2={mark.a.x + mark.inward.x * width}
+                    y2={mark.a.z + mark.inward.z * width}
+                  />
+                  <path
+                    className="plan-door-swing"
+                    d={`M${mark.a.x + mark.inward.x * width},${mark.a.z + mark.inward.z * width} A${width},${width} 0 0 0 ${mark.b.x},${mark.b.z}`}
+                  />
+                </>
+              )}
+            </g>
+          );
+        })}
+
         {panelRuns.map((run) => (
-          <line key={run.id} className="plan-panel" x1={run.x1} y1={run.y1} x2={run.x2} y2={run.y2} />
+          <line
+            key={run.id}
+            className={`plan-panel${run.remainder ? ' remainder' : ''}`}
+            x1={run.x1}
+            y1={run.y1}
+            x2={run.x2}
+            y2={run.y2}
+          />
         ))}
 
         {ring.length >= 3 && <path className="plan-outline" d={path} />}
@@ -138,11 +245,11 @@ export default function PlanEditor() {
             const b = ring[(i + 1) % ring.length];
             const mid = lerp(a, b, 0.5);
             const len = Math.hypot(b.x - a.x, b.z - a.z);
-            if (len < 0.5) return null;
+            if (len < 2) return null;
             // Push the label clear of the wall, on the outside of the footprint.
             const n = outwardNormal(a, b, ring);
-            const px = mid.x + n.x * font * 1.4;
-            const pz = mid.z + n.z * font * 1.4;
+            const px = mid.x + n.x * font * 1.8;
+            const pz = mid.z + n.z * font * 1.8;
             const angle = (Math.atan2(b.z - a.z, b.x - a.x) * 180) / Math.PI;
             // Keep vertical dimensions reading bottom-to-top, as on a drawing.
             const flipped = angle >= 90 || angle < -90;
@@ -220,13 +327,14 @@ export default function PlanEditor() {
 
       <div className="plan-readout">
         <span>
-          Footprint <strong>{massing.footprintArea.toFixed(1)} m²</strong>
+          Footprint <strong>{formatArea(massing.footprintArea, unit)}</strong>
         </span>
         <span>
-          Perimeter <strong>{massing.perimeter.toFixed(1)} m</strong>
+          Perimeter <strong>{formatLength(massing.perimeter, unit)}</strong>
         </span>
         <span>
-          {ring.length} control points · grid {gridStep} m
+          {model.thickness}" walls · {model.openings.length} opening
+          {model.openings.length === 1 ? '' : 's'} · grid {gridStep} ft
         </span>
       </div>
     </div>

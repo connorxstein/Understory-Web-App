@@ -2,26 +2,28 @@ import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { GizmoHelper, GizmoViewport, Grid, Html, OrbitControls } from '@react-three/drei';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { lerp, normalFromAzimuth } from '../model/geometry';
-import type { EnvelopePanel, SlabFace, Vec2, WallFace } from '../model/types';
+import { bounds, dot, lerp, normalize, normalFromAzimuth, sub } from '../model/geometry';
+import type { EnvelopePanel, SlabFace, Vec2, WallFace, WallOpening } from '../model/types';
 import { formatLength } from '../model/units';
 import { useDerived } from '../derived';
 import { useStore } from '../store';
 
 const COLORS = {
-  wall: '#8fa6bd',
+  wall: '#c3ccd4',
   wallSelected: '#ffb347',
+  reveal: '#98a5b0',
   floor: '#b9c4cc',
   roof: '#7fb08a',
   slabSelected: '#ffb347',
   joint: '#2b3a4a',
-  vision: '#6fb7d8',
+  glass: '#6fb7d8',
+  door: '#8a6a4f',
   handle: '#ff6b4a',
   handleActive: '#ffd166',
   ghost: '#4f6b85',
 };
 
-const SLAB_THICKNESS = 0.3;
+const SLAB_THICKNESS = 0.75;
 
 function slabGeometry(outline: Vec2[], thickness: number): THREE.BufferGeometry {
   if (outline.length < 3) return new THREE.BufferGeometry();
@@ -32,18 +34,72 @@ function slabGeometry(outline: Vec2[], thickness: number): THREE.BufferGeometry 
   return geometry;
 }
 
-/* ------------------------------------------------------------------ */
+/**
+ * The wall's local frame: +u runs along the wall, +v is up, +w points inward
+ * (the extrusion direction). The basis is built right-handed from the outward
+ * normal, which means +u can run backwards along the wall — `flipped` says so,
+ * and opening offsets are mirrored to match.
+ */
+function wallFrame(wall: WallFace) {
+  const direction = normalize(sub(wall.end, wall.start));
+  const xAxis = { x: -wall.normal.z, z: wall.normal.x };
+  const flipped = dot(xAxis, direction) < 0;
+  return { xAxis, flipped, origin: flipped ? wall.end : wall.start };
+}
+
+const localOffset = (wall: WallFace, opening: WallOpening, flipped: boolean) =>
+  flipped ? wall.length - (opening.offset + opening.width) : opening.offset;
+
+/** A solid wall, extruded to its thickness, with the openings cut out of it. */
+function wallGeometry(wall: WallFace): THREE.BufferGeometry {
+  const { xAxis, flipped, origin } = wallFrame(wall);
+
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.lineTo(wall.length, 0);
+  shape.lineTo(wall.length, wall.height);
+  shape.lineTo(0, wall.height);
+  shape.closePath();
+
+  for (const opening of wall.openings) {
+    const u0 = localOffset(wall, opening, flipped);
+    const u1 = u0 + opening.width;
+    const v0 = opening.sillElevation - wall.base;
+    const v1 = opening.headElevation - wall.base;
+    const hole = new THREE.Path();
+    hole.moveTo(u0, v0);
+    hole.lineTo(u1, v0);
+    hole.lineTo(u1, v1);
+    hole.lineTo(u0, v1);
+    hole.closePath();
+    shape.holes.push(hole);
+  }
+
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth: wall.thickness,
+    bevelEnabled: false,
+  });
+  const matrix = new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(xAxis.x, 0, xAxis.z),
+    new THREE.Vector3(0, 1, 0),
+    new THREE.Vector3(-wall.normal.x, 0, -wall.normal.z),
+  );
+  matrix.setPosition(origin.x, wall.base, origin.z);
+  geometry.applyMatrix4(matrix);
+  geometry.computeVertexNormals();
+  return geometry;
+}
 
 function WallMesh({ wall, selected }: { wall: WallFace; selected: boolean }) {
   const select = useStore((s) => s.select);
   const [hovered, setHovered] = useState(false);
-  const mid = lerp(wall.start, wall.end, 0.5);
-  const rotationY = Math.atan2(wall.normal.x, wall.normal.z);
+  const geometry = useMemo(() => wallGeometry(wall), [wall]);
 
   return (
     <mesh
-      position={[mid.x, (wall.base + wall.top) / 2, mid.z]}
-      rotation={[0, rotationY, 0]}
+      geometry={geometry}
+      castShadow
+      receiveShadow
       onPointerOver={(e) => {
         e.stopPropagation();
         setHovered(true);
@@ -54,17 +110,57 @@ function WallMesh({ wall, selected }: { wall: WallFace; selected: boolean }) {
         select({ kind: 'wall', id: wall.id });
       }}
     >
-      <planeGeometry args={[wall.length, wall.height]} />
       <meshStandardMaterial
         color={selected ? COLORS.wallSelected : COLORS.wall}
-        emissive={hovered ? '#334455' : '#000000'}
+        emissive={hovered ? '#2a3742' : '#000000'}
+        roughness={0.9}
+        metalness={0.02}
         side={THREE.DoubleSide}
-        roughness={0.85}
-        metalness={0.05}
-        transparent
-        opacity={0.94}
       />
     </mesh>
+  );
+}
+
+/** Glazing / door leaf sitting in the middle of each opening's reveal. */
+function OpeningInfill({ wall }: { wall: WallFace }) {
+  const select = useStore((s) => s.select);
+  const selection = useStore((s) => s.selection);
+  const { xAxis, flipped, origin } = wallFrame(wall);
+
+  return (
+    <group>
+      {wall.openings.map((opening) => {
+        const u = localOffset(wall, opening, flipped) + opening.width / 2;
+        const inward = { x: -wall.normal.x, z: -wall.normal.z };
+        const depth = wall.thickness / 2;
+        const x = origin.x + xAxis.x * u + inward.x * depth;
+        const z = origin.z + xAxis.z * u + inward.z * depth;
+        const y = (opening.sillElevation + opening.headElevation) / 2;
+        const isDoor = opening.type === 'door';
+        const selected = selection?.kind === 'opening' && selection.id === opening.id;
+        return (
+          <mesh
+            key={opening.id}
+            position={[x, y, z]}
+            rotation={[0, Math.atan2(wall.normal.x, wall.normal.z), 0]}
+            onClick={(e) => {
+              e.stopPropagation();
+              select({ kind: 'opening', id: opening.id });
+            }}
+          >
+            <planeGeometry args={[opening.width, opening.height]} />
+            <meshStandardMaterial
+              color={selected ? COLORS.handleActive : isDoor ? COLORS.door : COLORS.glass}
+              transparent={!isDoor}
+              opacity={isDoor ? 1 : 0.45}
+              roughness={isDoor ? 0.8 : 0.12}
+              metalness={isDoor ? 0 : 0.25}
+              side={THREE.DoubleSide}
+            />
+          </mesh>
+        );
+      })}
+    </group>
   );
 }
 
@@ -77,12 +173,23 @@ function SlabMesh({ slab, selected }: { slab: SlabFace; selected: boolean }) {
     <mesh
       geometry={geometry}
       position={[0, slab.elevation - SLAB_THICKNESS, 0]}
+      receiveShadow
       onClick={(e) => {
         e.stopPropagation();
         select({ kind: 'slab', id: slab.id });
       }}
     >
-      <meshStandardMaterial color={color} roughness={0.9} metalness={0} side={THREE.DoubleSide} />
+      {/* The slab edge is coplanar with the wall face — bias it back so the two
+          do not z-fight along the top of every wall. */}
+      <meshStandardMaterial
+        color={color}
+        roughness={0.9}
+        metalness={0}
+        side={THREE.DoubleSide}
+        polygonOffset
+        polygonOffsetFactor={2}
+        polygonOffsetUnits={2}
+      />
     </mesh>
   );
 }
@@ -96,7 +203,7 @@ function PanelLines({ panels }: { panels: EnvelopePanel[] }) {
     };
     for (const panel of panels) {
       const n = normalFromAzimuth(panel.azimuth);
-      const o = 0.02;
+      const o = 0.06;
       const x0 = panel.start.x + n.x * o;
       const z0 = panel.start.z + n.z * o;
       const x1 = panel.end.x + n.x * o;
@@ -119,41 +226,8 @@ function PanelLines({ panels }: { panels: EnvelopePanel[] }) {
 
   return (
     <lineSegments geometry={geometry}>
-      <lineBasicMaterial color={COLORS.joint} transparent opacity={0.75} />
+      <lineBasicMaterial color={COLORS.joint} transparent opacity={0.85} />
     </lineSegments>
-  );
-}
-
-/** Vision glazing shown as a translucent band on each panel. */
-function VisionGlazing({ panels }: { panels: EnvelopePanel[] }) {
-  const glazed = panels.filter((p) => p.visionArea > 0.01);
-  return (
-    <group>
-      {glazed.map((panel) => {
-        const n = normalFromAzimuth(panel.azimuth);
-        const mid = lerp(panel.start, panel.end, 0.5);
-        const visionHeight = panel.visionTop - panel.visionBase;
-        const rotationY = Math.atan2(n.x, n.z);
-        const centreY = (panel.visionBase + panel.visionTop) / 2;
-        return (
-          <mesh
-            key={`v-${panel.id}`}
-            position={[mid.x + n.x * 0.03, centreY, mid.z + n.z * 0.03]}
-            rotation={[0, rotationY, 0]}
-          >
-            <planeGeometry args={[panel.width * 0.92, visionHeight * 0.9]} />
-            <meshStandardMaterial
-              color={COLORS.vision}
-              transparent
-              opacity={0.55}
-              roughness={0.15}
-              metalness={0.3}
-              side={THREE.DoubleSide}
-            />
-          </mesh>
-        );
-      })}
-    </group>
   );
 }
 
@@ -174,7 +248,7 @@ function ControlHandle({ id, position, active, onGrab }: HandleProps) {
 
   return (
     <mesh
-      position={[position.x, 0.15, position.z]}
+      position={[position.x, 0.5, position.z]}
       renderOrder={999}
       onPointerOver={(e) => {
         e.stopPropagation();
@@ -195,7 +269,7 @@ function ControlHandle({ id, position, active, onGrab }: HandleProps) {
         onGrab(id);
       }}
     >
-      <sphereGeometry args={[hovered || active ? 0.5 : 0.38, 20, 16]} />
+      <sphereGeometry args={[hovered || active ? 1.5 : 1.1, 20, 16]} />
       {/* Handles stay pickable through the massing, so a footprint can be edited
           without orbiting around to find the corner. */}
       <meshStandardMaterial
@@ -214,7 +288,7 @@ function EdgeAddHandle({ index, position }: { index: number; position: Vec2 }) {
   const [hovered, setHovered] = useState(false);
   return (
     <mesh
-      position={[position.x, 0.15, position.z]}
+      position={[position.x, 0.5, position.z]}
       rotation={[-Math.PI / 2, 0, 0]}
       renderOrder={999}
       onPointerOver={(e) => {
@@ -231,7 +305,7 @@ function EdgeAddHandle({ index, position }: { index: number; position: Vec2 }) {
         insertPointOnEdge(index, position);
       }}
     >
-      <circleGeometry args={[hovered ? 0.42 : 0.3, 20]} />
+      <circleGeometry args={[hovered ? 1.3 : 0.9, 20]} />
       <meshBasicMaterial color={hovered ? COLORS.handleActive : COLORS.ghost} depthTest={false} transparent />
     </mesh>
   );
@@ -256,6 +330,34 @@ function DragDriver({ dragId }: { dragId: string | null }) {
   return null;
 }
 
+/**
+ * Frames the model on load and whenever it changes size substantially, so a
+ * 40 ft house and a 200 ft building both arrive on screen at a usable size.
+ */
+function CameraFit({ center, radius, height }: { center: Vec2; radius: number; height: number }) {
+  const camera = useThree((s) => s.camera);
+  const controls = useThree((s) => s.controls) as { target?: THREE.Vector3; update?: () => void } | null;
+  const lastRadius = useRef(0);
+
+  useEffect(() => {
+    if (radius <= 0 || !controls?.target) return;
+    if (lastRadius.current > 0 && Math.abs(radius - lastRadius.current) / lastRadius.current < 0.3) {
+      return;
+    }
+    lastRadius.current = radius;
+    const distance = radius * 2.1 + height;
+    camera.position.set(
+      center.x + distance * 0.62,
+      height * 1.5 + distance * 0.45,
+      center.z + distance * 0.72,
+    );
+    controls.target.set(center.x, height * 0.4, center.z);
+    controls.update?.();
+  }, [camera, controls, center.x, center.z, radius, height]);
+
+  return null;
+}
+
 function EdgeDimensions({ ring }: { ring: Vec2[] }) {
   const unit = useStore((s) => s.unit);
   if (ring.length < 3) return null;
@@ -265,13 +367,13 @@ function EdgeDimensions({ ring }: { ring: Vec2[] }) {
         const b = ring[(i + 1) % ring.length];
         const mid = lerp(a, b, 0.5);
         const len = Math.hypot(b.x - a.x, b.z - a.z);
-        if (len < 0.4) return null;
+        if (len < 1.5) return null;
         return (
           <Html
             key={`dim-${i}`}
-            position={[mid.x, 0.05, mid.z]}
+            position={[mid.x, 0.2, mid.z]}
             center
-            distanceFactor={30}
+            distanceFactor={90}
             zIndexRange={[10, 0]}
           >
             <div className="dim-label">{formatLength(len, unit)}</div>
@@ -297,6 +399,13 @@ function Scene() {
 
   const ring: Vec2[] = model.footprint.map((p) => ({ x: p.x, z: p.z }));
 
+  const fit = useMemo(() => {
+    const b = bounds(ring.length ? ring : [{ x: -20, z: -20 }, { x: 20, z: 20 }]);
+    const center = { x: (b.minX + b.maxX) / 2, z: (b.minZ + b.maxZ) / 2 };
+    return { center, radius: Math.max(b.maxX - b.minX, b.maxZ - b.minZ) / 2 };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(ring)]);
+
   const grab = useCallback(
     (id: string) => {
       pushHistory();
@@ -321,24 +430,24 @@ function Scene() {
 
   return (
     <>
-      <ambientLight intensity={0.75} />
-      <directionalLight position={[28, 42, 18]} intensity={1.6} castShadow />
-      <directionalLight position={[-30, 20, -22]} intensity={0.45} />
+      <ambientLight intensity={0.7} />
+      <directionalLight position={[90, 130, 60]} intensity={1.7} castShadow />
+      <directionalLight position={[-95, 60, -70]} intensity={0.4} />
       <hemisphereLight args={['#dce8f2', '#5c5548', 0.5]} />
 
       <Grid
-        args={[240, 240]}
-        cellSize={1}
+        args={[600, 600]}
+        cellSize={4}
         cellThickness={0.5}
         cellColor="#9fb0bf"
-        sectionSize={10}
+        sectionSize={20}
         sectionThickness={1}
         sectionColor="#5f7387"
-        fadeDistance={180}
+        fadeDistance={520}
         fadeStrength={1}
         followCamera={false}
         infiniteGrid
-        position={[0, -0.02, 0]}
+        position={[0, -0.05, 0]}
       />
 
       <group onPointerMissed={() => select(null)}>
@@ -348,13 +457,13 @@ function Scene() {
         {massing.walls.map((wall) => (
           <WallMesh key={wall.id} wall={wall} selected={selection?.kind === 'wall' && selection.id === wall.id} />
         ))}
+        {massing.walls.map((wall) => (
+          <OpeningInfill key={`o-${wall.id}`} wall={wall} />
+        ))}
       </group>
 
-      {showPanels && schedule.panels.length <= 4000 && (
-        <>
-          <PanelLines panels={schedule.panels} />
-          <VisionGlazing panels={schedule.panels} />
-        </>
+      {schedule.panelized && showPanels && schedule.panels.length <= 4000 && (
+        <PanelLines panels={schedule.panels} />
       )}
 
       {model.footprint.map((p) => (
@@ -376,8 +485,8 @@ function Scene() {
         enableDamping
         dampingFactor={0.12}
         maxPolarAngle={Math.PI / 2 - 0.02}
-        target={[0, Math.min(12, massing.totalHeight / 2), 0]}
       />
+      <CameraFit center={fit.center} radius={fit.radius} height={massing.totalHeight} />
       <GizmoHelper alignment="bottom-right" margin={[70, 70]}>
         <GizmoViewport axisColors={['#d95b43', '#7fb08a', '#4a7fb5']} labelColor="#12222f" />
       </GizmoHelper>
@@ -390,13 +499,13 @@ export default function Viewport3D() {
     <Canvas
       shadows
       dpr={[1, 2]}
-      camera={{ position: [34, 26, 38], fov: 42, near: 0.1, far: 1200 }}
+      camera={{ position: [70, 52, 78], fov: 42, near: 0.5, far: 3000 }}
       onPointerUp={() => {
         document.body.style.cursor = 'auto';
       }}
     >
       <color attach="background" args={['#eef2f6']} />
-      <fog attach="fog" args={['#eef2f6', 140, 420]} />
+      <fog attach="fog" args={['#eef2f6', 400, 1200]} />
       <Scene />
     </Canvas>
   );
