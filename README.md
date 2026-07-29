@@ -81,6 +81,24 @@ npm run typecheck
 npm run build
 ```
 
+## Deploying
+
+The app is a fully static single-page build — no server, no environment variables, no
+data leaves the browser. `vercel.json` pins the Vite preset, so Vercel needs no further
+configuration:
+
+```bash
+npm i -g vercel
+vercel          # preview deployment
+vercel --prod   # production
+```
+
+Or import the repository at [vercel.com/new](https://vercel.com/new) and accept the
+detected settings (build `npm run build`, output `dist`).
+
+There is deliberately no SPA catch-all rewrite: the app has no client-side router, so an
+unknown path should 404 rather than silently render the editor.
+
 ## Conventions
 
 The internal base unit is the **foot**, because every dimension in the tool is imperial;
